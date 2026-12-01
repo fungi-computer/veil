@@ -1,6 +1,6 @@
 {
   "name": "@fungi.computer/veil",
-  "version": "0.11.23",
+  "version": "0.11.24",
   "author": "Levi <levi@technomancy.dev>",
   "description": "Team-authorized credential custody and provider access",
   "type": "module",
@@ -111,8 +111,8 @@
   },
   "dependencies": {
     "@fungi.computer/cairn": "0.1.1",
-    "@fungi.computer/forage": "0.6.5",
-    "@fungi.computer/mycelium": "0.5.11",
+    "@fungi.computer/forage": "0.6.6",
+    "@fungi.computer/mycelium": "0.5.12",
     "@modelcontextprotocol/client": "2.0.0",
     "@nangohq/node": "0.71.6",
     "effect": "4.0.2",
