@@ -67,6 +67,11 @@ Custody is `sealed` by default; Nango is the optional adapter
 connection, repository or private locator. Without custody configuration, report
 unavailable rather than manufacturing a connection.
 
+Resource creation can use `grant(actor, input, "initial")`: replay reuses an
+active grant but refuses an explicitly revoked one. Ordinary
+`grant(actor, input)` retains the owner's explicit ability to grant access
+again.
+
 GitHub REST is an ordinary `openapi` connection with an `oauth` credential:
 through an operator-registered provider on either custody adapter, or through a
 Nango integration. A custodian-run integration is pinned by the host to one

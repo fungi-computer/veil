@@ -1,5 +1,13 @@
 # @fungi.computer/veil
 
+## 0.12.0
+
+### Minor Changes
+
+- Changes since 0.11.26:
+
+  - feat(computer): initialize environment files and setup on creation
+
 ## 0.11.26
 
 ### Patch Changes

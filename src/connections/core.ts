@@ -682,7 +682,11 @@ export function createConnections(options: ConnectionsOptions) {
     sweep,
   });
 
-  const grantTo = (actor: string, input: GrantInput) =>
+  const grantTo = (
+    actor: string,
+    input: GrantInput,
+    mode: "replace" | "initial" = "replace",
+  ) =>
     sync(() =>
       transactionSync(() => {
         authorize(actor, "manage");
@@ -709,6 +713,9 @@ export function createConnections(options: ConnectionsOptions) {
           throw new ConnectionsError("invalid_input");
         const tools = JSON.stringify(wanted.tools);
         const existing = grant(wanted.target.id, wanted.subject);
+        // Creation retries may reuse a live grant, never restore an ungrant.
+        if (mode === "initial" && existing?.active === 0)
+          throw new ConnectionsError("denied");
         if (existing?.active === 1 && JSON.stringify(existing.tools) === tools)
           return { grantVersion: existing.version };
         const next = (existing?.version ?? 0) + 1;

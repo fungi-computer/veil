@@ -928,3 +928,46 @@ it("strips routing headers so a placed value goes only where its URL says", asyn
     h.database.close();
   }
 });
+
+it("creation grants replay without restoring an explicitly revoked grant", async () => {
+  const h = fixture();
+  try {
+    const { connectionId } = await Effect.runPromise(
+      h.connections.begin("owner", {
+        requestId: "creation-grant",
+        name: "Creation",
+        surface: {
+          kind: "http",
+          destinations: [{ host: "api.example.com", methods: ["GET"] }],
+        },
+        credential: { kind: "static", placement: "bearer" },
+        secret: h.secret,
+      }),
+    );
+    const input = {
+      subject: { kind: "computer", id: "created" },
+      target: { kind: "secret", id: connectionId },
+      capability: "secret.use",
+      tools: "all",
+    } as const;
+    const first = await Effect.runPromise(
+      h.connections.grant("owner", input, "initial"),
+    );
+    expect(
+      await Effect.runPromise(h.connections.grant("owner", input, "initial")),
+    ).toEqual(first);
+    await Effect.runPromise(h.connections.ungrant("owner", input));
+    await expect(
+      Effect.runPromise(h.connections.grant("owner", input, "initial")),
+    ).rejects.toMatchObject({ code: "denied" });
+    expect(
+      Effect.runSync(h.connections.projection(input.subject)).connections,
+    ).toEqual([]);
+    const explicitlyRestored = await Effect.runPromise(
+      h.connections.grant("owner", input),
+    );
+    expect(explicitlyRestored.grantVersion).toBeGreaterThan(first.grantVersion);
+  } finally {
+    h.database.close();
+  }
+});
