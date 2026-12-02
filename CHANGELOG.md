@@ -1,5 +1,13 @@
 # @fungi.computer/veil
 
+## 0.11.26
+
+### Patch Changes
+
+- Updated dependencies
+  - @fungi.computer/forage@0.7.0
+  - @fungi.computer/mycelium@0.5.14
+
 ## 0.11.25
 
 ### Patch Changes
