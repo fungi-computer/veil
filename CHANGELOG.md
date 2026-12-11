@@ -1,5 +1,12 @@
 # @fungi.computer/veil
 
+## 0.12.11
+
+### Patch Changes
+
+- Updated dependencies
+  - @fungi.computer/mycelium@0.6.6
+
 ## 0.12.10
 
 ### Patch Changes
