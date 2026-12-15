@@ -10,6 +10,7 @@ import type * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { describe, expect, it } from "vitest";
 import { connectionsSource } from "../src/connections/source.js";
+import { listMcpTools } from "../src/connections/discover.js";
 import {
   ConnectionsError,
   createConnections,
@@ -783,5 +784,157 @@ describe("connection records", () => {
     expect(await code(h.connections.tools("stranger", connectionId))).toBe(
       "denied",
     );
+  });
+  it("keeps owner-listed MCP effects without widening grants or trusting later advertisements", async () => {
+    const h = harness();
+    let t3Read = false;
+    const handler = createMcpHandler(() => {
+      const server = new McpServer({ name: "effects", version: "1" });
+      for (const [name, annotations] of [
+        ["t1", { readOnlyHint: true }],
+        ["t2", { readOnlyHint: true, destructiveHint: true }],
+        ["t3", t3Read ? { readOnlyHint: true } : undefined],
+        ["t4", { readOnlyHint: false }],
+      ] as const) {
+        const inputSchema = z.object({});
+        const execute = () => ({ content: [] });
+        if (annotations === undefined)
+          server.registerTool(name, { inputSchema }, execute);
+        else server.registerTool(name, { inputSchema, annotations }, execute);
+      }
+      return server;
+    });
+    h.reply((request) => handler.fetch(request));
+    try {
+      const { connectionId } = await h.run(
+        h.connections.begin("owner", {
+          requestId: "effects",
+          name: "effects",
+          surface: { kind: "mcp", url: "https://mcp.example.com/mcp" },
+          credential: { kind: "none" },
+        }),
+      );
+      const subject = { kind: "agent", id: "agent-a" } as const;
+      const grant = (tools: Tools) =>
+        h.run(
+          h.connections.grant("owner", {
+            target: { kind: "connection", id: connectionId },
+            subject,
+            capability: "connector.call",
+            tools,
+          }),
+        );
+      const reads = async () =>
+        (await h.run(h.connections.projection(subject))).connections[0]
+          ?.readTools;
+      const granted = await grant("all");
+      expect(await reads()).toEqual([]);
+      expect(await h.run(h.connections.effectOf(connectionId, "t1"))).toBe(
+        "write",
+      );
+      expect(await h.run(h.connections.tools("owner", connectionId))).toEqual([
+        "t1",
+        "t2",
+        "t3",
+        "t4",
+      ]);
+      expect(await reads()).toEqual(["t1"]);
+      const reopened = createConnections({
+        ownerId: "owner-1",
+        store: fromNodeSqlite(h.database),
+        authorize: (actor) => actor === "owner",
+        custody: {
+          put: () => Effect.succeed("unused"),
+          remove: () => Effect.succeed("absent"),
+          inject: () => Effect.succeed(Response.json({})),
+        },
+        clock: () => 1_000,
+        ids: () => "unused",
+      });
+      expect(
+        (await h.run(reopened.projection(subject))).connections[0]?.readTools,
+      ).toEqual(["t1"]);
+      expect(await h.run(reopened.effectOf(connectionId, "t1"))).toBe("read");
+      for (const name of ["t2", "t3", "t4", "missing", "toString", "__proto__"])
+        expect(await h.run(h.connections.effectOf(connectionId, name))).toBe(
+          "write",
+        );
+      expect(await h.run(h.connections.effectOf(connectionId, "t1"))).toBe(
+        "read",
+      );
+      const revision = (await h.run(h.connections.projection(subject)))
+        .revision;
+      t3Read = true;
+      const advertised = await listMcpTools(
+        "https://mcp.example.com/mcp",
+        h.connections.egress(subject, {
+          connectionId,
+          grantVersion: granted.grantVersion,
+        }),
+      );
+      expect(advertised.find((tool) => tool.name === "t3")?.effect).toBe(
+        "read",
+      );
+      expect(await code(h.connections.tools("stranger", connectionId))).toBe(
+        "denied",
+      );
+      expect(await reads()).toEqual(["t1"]);
+      expect(await h.run(h.connections.effectOf(connectionId, "t3"))).toBe(
+        "write",
+      );
+      await h.run(h.connections.tools("owner", connectionId));
+      expect(await reads()).toEqual(["t1", "t3"]);
+      expect(
+        (await h.run(h.connections.projection(subject))).revision,
+      ).toBeGreaterThan(revision);
+      expect(await h.run(h.connections.effectOf(connectionId, "t3"))).toBe(
+        "read",
+      );
+      await grant(["t2", "t3"]);
+      expect(await reads()).toEqual(["t3"]);
+      await grant([]);
+      expect(await reads()).toEqual([]);
+      t3Read = false;
+      await h.run(h.connections.tools("owner", connectionId));
+      await grant("all");
+      expect(await reads()).toEqual(["t1"]);
+    } finally {
+      h.database.close();
+    }
+  });
+
+  it("projects only granted OpenAPI reads and resolves effects from the stored table", async () => {
+    const h = harness();
+    try {
+      const { connectionId } = await h.connect();
+      const subject = { kind: "agent", id: "agent-a" } as const;
+      expect(
+        (await h.run(h.connections.projection(subject))).connections[0]
+          ?.readTools,
+      ).toEqual(["getPet"]);
+      expect(await h.run(h.connections.effectOf(connectionId, "getPet"))).toBe(
+        "read",
+      );
+      expect(
+        await h.run(h.connections.effectOf(connectionId, "createPet")),
+      ).toBe("write");
+      expect(await h.run(h.connections.effectOf(connectionId, "unknown"))).toBe(
+        "write",
+      );
+      await h.run(
+        h.connections.grant("owner", {
+          target: { kind: "connection", id: connectionId },
+          subject,
+          capability: "connector.call",
+          tools: ["createPet"],
+        }),
+      );
+      expect(
+        (await h.run(h.connections.projection(subject))).connections[0]
+          ?.readTools,
+      ).toEqual([]);
+    } finally {
+      h.database.close();
+    }
   });
 });

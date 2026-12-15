@@ -82,6 +82,27 @@ it("reopens every stored agent grant as a subject grant without widening authori
         version: 7,
       },
     ]);
+    expect(
+      (
+        await Effect.runPromise(
+          connections.projection({ kind: "agent", id: "reader" }),
+        )
+      ).connections[0]?.readTools,
+    ).toEqual([]);
+    for (const name of ["read", "write", "missing"])
+      expect(await Effect.runPromise(connections.effectOf("notes", name))).toBe(
+        "write",
+      );
+    expect(
+      database.prepare("SELECT toolEffects FROM veil_connections").get(),
+    ).toEqual({ toolEffects: "{}" });
+    expect(
+      (
+        await Effect.runPromise(
+          open().projection({ kind: "agent", id: "reader" }),
+        )
+      ).connections[0]?.readTools,
+    ).toEqual([]);
     const ref = { connectionId: "notes", grantVersion: 7 };
     const request = () =>
       new Request("https://notes.example.com/mcp", {

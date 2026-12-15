@@ -213,6 +213,7 @@ export function createOAuthFlow(deps: {
         { state, actor, integrationId },
       );
       const stored: ConnectionRow = {
+        toolEffects: {},
         id: connectionId,
         name: draft.name,
         credential,
@@ -321,6 +322,7 @@ export function createOAuthFlow(deps: {
         Schema.encodeSync(oauthBundleJson)(started.bundle),
       );
       const stored: ConnectionRow = {
+        toolEffects: {},
         id: connectionId,
         name: draft.name,
         credential,

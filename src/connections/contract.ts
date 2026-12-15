@@ -441,6 +441,8 @@ export type ConnectionProjection = Readonly<{
     name: string;
     surface: SurfaceView;
     tools: Tools;
+    /** Granted tools whose owner-stored effect is read; never a live advertisement. */
+    readTools: readonly string[];
     /** Bumped by every `update`. */
     version: number;
     authorityVersion: number;

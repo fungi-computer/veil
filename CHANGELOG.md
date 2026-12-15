@@ -1,5 +1,20 @@
 # @fungi.computer/veil
 
+## 0.13.0
+
+### Minor Changes
+
+- Changes since 0.12.14:
+
+  - fix(veil): bind owner edits through awaited import
+  - perf(veil): load owner edits on first use
+  - feat(veil): retain owner-listed connection tool effects
+
+### Patch Changes
+
+- @fungi.computer/forage@0.8.9
+  - @fungi.computer/mycelium@0.6.10
+
 ## 0.12.14
 
 ### Patch Changes

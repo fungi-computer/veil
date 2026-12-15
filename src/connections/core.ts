@@ -19,6 +19,7 @@ import {
   type CallInput,
   type ConnectionDraft,
   type Tools,
+  type UpdateInput,
   type GrantInput,
   type ConnectionProjection,
   type ConnectionView,
@@ -58,7 +59,7 @@ import {
 } from "./internal.js";
 import { createOAuthFlow, type OAuthStore } from "./oauth-flow.js";
 import { listMcpTools } from "./discover.js";
-import { createUpdate } from "./update.js";
+import { migrateToolEffects } from "./migrations/002-tool-effects.js";
 import { migrateSubjectGrants } from "./migrations/001-subject-grants.js";
 
 const grantRow = Schema.Struct({
@@ -116,6 +117,8 @@ export function createConnections(options: ConnectionsOptions) {
       issuer TEXT PRIMARY KEY, locator TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS veil_connection_epoch (id INTEGER PRIMARY KEY CHECK (id = 1), revision INTEGER NOT NULL) STRICT;
     INSERT OR IGNORE INTO veil_connection_epoch VALUES (1, 1);`);
+
+  migrateToolEffects(options.store);
 
   const rows = <S extends Schema.Decoder<unknown>>(
     schema: S,
@@ -464,6 +467,7 @@ export function createConnections(options: ConnectionsOptions) {
         label: draft.label ?? draft.name,
       };
       const stored: ConnectionRow = {
+        toolEffects: {},
         id: connectionId,
         name: draft.name,
         credential: draft.credential,
@@ -488,7 +492,7 @@ export function createConnections(options: ConnectionsOptions) {
           )[0];
           if (attempt?.n !== 1) throw new ConnectionsError("denied");
           sql.exec(
-            "INSERT INTO veil_connections VALUES (?, ?, ?, ?, ?, 'active', 1, 1)",
+            "INSERT INTO veil_connections (id, name, surface, credential, locator, state, authorityVersion, version) VALUES (?, ?, ?, ?, ?, 'active', 1, 1)",
             stored.id,
             stored.name,
             JSON.stringify(stored.surface),
@@ -525,7 +529,7 @@ export function createConnections(options: ConnectionsOptions) {
         const stored = input.connection;
         assertNameFree(stored.name, null);
         sql.exec(
-          "INSERT INTO veil_connections VALUES (?, ?, ?, ?, NULL, 'pending', 1, 1)",
+          "INSERT INTO veil_connections (id, name, surface, credential, locator, state, authorityVersion, version) VALUES (?, ?, ?, ?, NULL, 'pending', 1, 1)",
           stored.id,
           stored.name,
           JSON.stringify(stored.surface),
@@ -814,6 +818,15 @@ export function createConnections(options: ConnectionsOptions) {
       });
       const connections = [];
       for (const { g, row } of stored.granted) {
+        let readTools: readonly string[] =
+          row.surface.kind === "mcp"
+            ? Object.entries(row.toolEffects)
+                .filter(
+                  ([name, effect]) =>
+                    effect === "read" && admits(g.tools, { name, effect }),
+                )
+                .map(([name]) => name)
+            : [];
         let surface: SurfaceView = { kind: "mcp", url: row.surface.url };
         if (row.surface.kind === "http") {
           if (row.surface.destinations === undefined)
@@ -822,6 +835,12 @@ export function createConnections(options: ConnectionsOptions) {
         }
         if (row.surface.kind === "openapi") {
           const decoded = yield* io(() => decodeTable(row.surface.table));
+          readTools = decoded.operations
+            .filter(
+              (operation) =>
+                operation.effect === "read" && admits(g.tools, operation),
+            )
+            .map((operation) => operation.name);
           surface = {
             kind: "openapi",
             baseUrl: row.surface.url,
@@ -834,6 +853,7 @@ export function createConnections(options: ConnectionsOptions) {
           name: row.name,
           surface,
           tools: g.tools,
+          readTools,
           version: row.version,
           authorityVersion: row.authorityVersion,
           grantVersion: g.version,
@@ -1320,9 +1340,52 @@ export function createConnections(options: ConnectionsOptions) {
       });
       if (row.surface.kind !== "mcp")
         return yield* Effect.fail(new ConnectionsError("unsupported"));
-      return yield* io(() =>
+      const listed = yield* io(() =>
         listMcpTools(row.surface.url, ownerFetch(actor, connectionId)),
       );
+      yield* sync(() => {
+        transactionSync(() => {
+          // Discovery is asynchronous: do not publish a result after authority changed.
+          authorize(actor, "manage");
+          const current = connection(connectionId);
+          if (
+            current.state !== "active" ||
+            current.authorityVersion !== row.authorityVersion ||
+            current.version !== row.version
+          )
+            throw new ConnectionsError("revoked");
+          sql.exec(
+            "UPDATE veil_connections SET toolEffects = ? WHERE id = ?",
+            JSON.stringify(
+              Object.fromEntries(
+                listed.map((tool) => [tool.name, tool.effect]),
+              ),
+            ),
+            connectionId,
+          );
+          bump();
+        });
+      });
+      return listed.map((tool) => tool.name);
+    });
+
+  /** Owner-side effect authority. Missing names and unlisted MCP tools are writes. */
+  const effectOf = (connectionId: string, toolName: string) =>
+    Effect.gen(function* () {
+      const row = yield* sync(() => connection(connectionId));
+      if (row.surface.kind === "mcp")
+        return Object.hasOwn(row.toolEffects, toolName) &&
+          row.toolEffects[toolName] === "read"
+          ? ("read" as const)
+          : ("write" as const);
+      if (row.surface.kind === "openapi") {
+        const decoded = yield* io(() => decodeTable(row.surface.table));
+        return (
+          decoded.operations.find((operation) => operation.name === toolName)
+            ?.effect ?? "write"
+        );
+      }
+      return "write" as const;
     });
 
   /** The decoded operations of one OpenAPI connection, for its owner. */
@@ -1387,73 +1450,82 @@ export function createConnections(options: ConnectionsOptions) {
       return settled;
     });
 
-  const update = createUpdate({
-    ownerId,
-    custody: options.custody,
-    store: {
-      authorize: (actor) => {
-        authorize(actor, "manage");
-      },
-      connection,
-      receipt: (requestId) => {
-        const found = rows(
-          receiptRow,
-          "SELECT fingerprint, result FROM veil_connection_receipts WHERE requestId = ?",
-          requestId,
-        )[0];
-        return found === undefined
-          ? null
-          : {
-              stamp: found.fingerprint,
-              connectionId: found.result.connectionId,
-              version: found.result.version ?? 0,
-            };
-      },
-      checkName: assertNameFree,
-      publicUrl,
-      commit: ({ actor, update: input, stamp, row, ...next }) =>
-        transactionSync(() => {
-          authorize(actor, "manage");
-          const current = connection(row.id);
-          if (
-            current.version !== input.expectedVersion ||
-            current.state !== row.state
-          )
-            throw new ConnectionsError("conflict");
-          if (input.name !== undefined) assertNameFree(input.name, row.id);
-          const version = current.version + 1;
-          sql.exec(
-            "UPDATE veil_connections SET name = ?, surface = ?, credential = ?, locator = ?, version = ?, authorityVersion = authorityVersion + 1 WHERE id = ?",
-            input.name ?? current.name,
-            JSON.stringify({
-              ...current.surface,
-              url: next.baseUrl,
-              table: next.table,
-              digest: next.digest,
-              destinations: next.destinations,
-              label: input.label ?? current.surface.label ?? current.name,
-            }),
-            JSON.stringify(next.credential),
-            next.locator,
-            version,
-            row.id,
-          );
-          if (input.secret !== undefined && row.locator !== null)
-            enqueueLocator(row.id, row.locator, row.credential);
-          sql.exec(
-            "INSERT INTO veil_connection_receipts VALUES (?, ?, ?)",
-            input.requestId,
-            stamp,
-            JSON.stringify({ connectionId: row.id, version }),
-          );
-          bump();
-          return { connectionId: row.id, version };
-        }),
-      discard: (connectionId, locator, credential) => {
-        enqueueLocator(connectionId, locator, credential);
-      },
-    },
-  });
+  // Owner edits load on first use, outside the Worker's eager startup graph.
+  const update = (actor: string, input: UpdateInput) =>
+    Effect.gen(function* () {
+      const perform = yield* io(async () => {
+        const { createUpdate } = await import("./update.js");
+        return createUpdate({
+          ownerId,
+          custody: options.custody,
+          store: {
+            authorize: (actor) => {
+              authorize(actor, "manage");
+            },
+            connection,
+            receipt: (requestId) => {
+              const found = rows(
+                receiptRow,
+                "SELECT fingerprint, result FROM veil_connection_receipts WHERE requestId = ?",
+                requestId,
+              )[0];
+              return found === undefined
+                ? null
+                : {
+                    stamp: found.fingerprint,
+                    connectionId: found.result.connectionId,
+                    version: found.result.version ?? 0,
+                  };
+            },
+            checkName: assertNameFree,
+            publicUrl,
+            commit: ({ actor, update: input, stamp, row, ...next }) =>
+              transactionSync(() => {
+                authorize(actor, "manage");
+                const current = connection(row.id);
+                if (
+                  current.version !== input.expectedVersion ||
+                  current.state !== row.state
+                )
+                  throw new ConnectionsError("conflict");
+                if (input.name !== undefined)
+                  assertNameFree(input.name, row.id);
+                const version = current.version + 1;
+                sql.exec(
+                  "UPDATE veil_connections SET name = ?, surface = ?, credential = ?, locator = ?, version = ?, authorityVersion = authorityVersion + 1 WHERE id = ?",
+                  input.name ?? current.name,
+                  JSON.stringify({
+                    ...current.surface,
+                    url: next.baseUrl,
+                    table: next.table,
+                    digest: next.digest,
+                    destinations: next.destinations,
+                    label: input.label ?? current.surface.label ?? current.name,
+                  }),
+                  JSON.stringify(next.credential),
+                  next.locator,
+                  version,
+                  row.id,
+                );
+                if (input.secret !== undefined && row.locator !== null)
+                  enqueueLocator(row.id, row.locator, row.credential);
+                sql.exec(
+                  "INSERT INTO veil_connection_receipts VALUES (?, ?, ?)",
+                  input.requestId,
+                  stamp,
+                  JSON.stringify({ connectionId: row.id, version }),
+                );
+                bump();
+                return { connectionId: row.id, version };
+              }),
+            discard: (connectionId, locator, credential) => {
+              enqueueLocator(connectionId, locator, credential);
+            },
+          },
+        });
+      });
+      return yield* perform(actor, input);
+    });
 
   return {
     begin,
@@ -1469,6 +1541,7 @@ export function createConnections(options: ConnectionsOptions) {
     call,
     ownerCall,
     tools,
+    effectOf,
     operations,
     update,
     sweep,

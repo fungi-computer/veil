@@ -72,6 +72,14 @@ active grant but refuses an explicitly revoked one. Ordinary
 `grant(actor, input)` retains the owner's explicit ability to grant access
 again.
 
+`tools(actor, connectionId)` lists MCP tool names and refreshes the owner's
+stored effect snapshot. Only an explicit `readOnlyHint: true` without
+`destructiveHint: true` counts as read. New and migrated connections have an
+empty snapshot until listed. `effectOf(connectionId, toolName)` returns an
+Effect containing `"read"` or `"write"`, using that snapshot for MCP and the
+stored operation table for OpenAPI; unknown names are writes. Agent projections
+include `readTools`, narrowed to the grant. These effects do not grant access.
+
 GitHub REST is an ordinary `openapi` connection with an `oauth` credential:
 through an operator-registered provider on either custody adapter, or through a
 Nango integration. A custodian-run integration is pinned by the host to one

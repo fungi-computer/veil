@@ -34,6 +34,9 @@ export const connectionRow = Schema.Struct({
   ]),
   authorityVersion: Schema.Number,
   version: Schema.Number,
+  toolEffects: json(
+    Schema.Record(Schema.String, Schema.Literals(["read", "write"])),
+  ),
 });
 export type ConnectionRow = typeof connectionRow.Type;
 export const attemptRow = Schema.Struct({
