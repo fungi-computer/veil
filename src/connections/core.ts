@@ -206,10 +206,62 @@ export function createConnections(options: ConnectionsOptions) {
   const auditOwnerRowLimit = 250_000;
   /** Private response ceiling for one listing, newest rows first kept. */
   const auditListLimit = 1_000;
+  // Private work bound, not a change to the retention or owner row cap.
+  const auditCompactionLimit = 1_024;
+  const auditStoredRow = Schema.Struct({
+    sequence: Schema.Number,
+    connectionId: Schema.String,
+    coalesceKey: Schema.String,
+    firstAt: Schema.Number,
+    lastAt: Schema.Number,
+    uses: Schema.Number,
+    protected: Schema.Literals([0, 1]),
+    record: Schema.String,
+  });
+  // Called only inside the audit reader/writer's transaction. Both protection
+  // classes use the existing (protected, lastAt, sequence) index range.
   const expireAudit = (now: number) => {
+    const cutoff = now - auditRetentionMs;
+    const expired =
+      rows(
+        count,
+        "SELECT COUNT(*) AS n FROM (SELECT sequence FROM veil_connection_usage WHERE protected IN (0, 1) AND lastAt <= ? LIMIT ?)",
+        cutoff,
+        auditCompactionLimit + 1,
+      )[0]?.n ?? 0;
+    if (expired === 0) return;
+    if (expired > auditCompactionLimit) {
+      const retained = rows(
+        auditStoredRow,
+        "SELECT * FROM veil_connection_usage WHERE protected IN (0, 1) AND lastAt > ? LIMIT ?",
+        cutoff,
+        auditCompactionLimit + 1,
+      );
+      if (retained.length <= auditCompactionLimit) {
+        // A dormant owner can age out an entire indexed history at once.
+        // SQLite's no-WHERE DELETE clears the B-trees without deleting each
+        // expired row through every index. Retain at most the private bound;
+        // restore every stored field and sequence before the transaction ends.
+        // An insert failure rolls back the clear, including the live history.
+        sql.exec("DELETE FROM veil_connection_usage");
+        for (const row of retained)
+          sql.exec(
+            "INSERT INTO veil_connection_usage (sequence, connectionId, coalesceKey, firstAt, lastAt, uses, protected, record) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            row.sequence,
+            row.connectionId,
+            row.coalesceKey,
+            row.firstAt,
+            row.lastAt,
+            row.uses,
+            row.protected,
+            row.record,
+          );
+        return;
+      }
+    }
     sql.exec(
-      "DELETE FROM veil_connection_usage WHERE lastAt <= ?",
-      now - auditRetentionMs,
+      "DELETE FROM veil_connection_usage WHERE protected IN (0, 1) AND lastAt <= ?",
+      cutoff,
     );
   };
   const auditRows = () =>

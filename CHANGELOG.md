@@ -1,5 +1,16 @@
 # @fungi.computer/veil
 
+## 0.13.2
+
+### Patch Changes
+
+- Changes since 0.13.1:
+
+  - fix(veil): compact expired audit histories (wip)
+
+- @fungi.computer/forage@0.8.11
+  - @fungi.computer/mycelium@0.6.12
+
 ## 0.13.1
 
 ### Patch Changes

@@ -11,9 +11,17 @@ import {
 import {
   createConnections,
   createSealedCustody,
+  ConnectionsError,
+  type SqlStore,
 } from "../src/connections/index.js";
 
-function fixture(now = Date.now) {
+function fixture(
+  now = Date.now,
+  observeSql?: (
+    database: DatabaseSync,
+    ...args: Parameters<SqlStore["sql"]["exec"]>
+  ) => void,
+) {
   const database = new DatabaseSync(":memory:");
   const stored = new Map<string, StoredCredential>();
   const sent: Request[] = [];
@@ -43,10 +51,22 @@ function fixture(now = Date.now) {
       "test.http",
     ),
   });
+  const store = fromNodeSqlite(database);
   let allowed = true;
   const connections = createConnections({
     ownerId: "team",
-    store: fromNodeSqlite(database),
+    store:
+      observeSql === undefined
+        ? store
+        : {
+            ...store,
+            sql: {
+              exec: (statement, ...bindings) => {
+                observeSql(database, statement, ...bindings);
+                return store.sql.exec(statement, ...bindings);
+              },
+            },
+          },
     custody: createSealedCustody({
       vault,
       send: (request) => {
@@ -447,14 +467,15 @@ async function bound(h: ReturnType<typeof fixture>, name = "Cap") {
           .prepare("SELECT COUNT(*) AS n FROM veil_connection_usage")
           .get()?.n,
       ),
-    // Capacity seeding copies a real row under distinct coalescing keys.
+    // Keep real audit metadata and all capacity rows; synthetic keys need
+    // uniqueness, not another indexed copy of each full event JSON.
     copy: (sequence: number, times: number) =>
       h.database
         .prepare(
           `
       INSERT INTO veil_connection_usage (connectionId, coalesceKey, firstAt, lastAt, uses, protected, record)
       WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
-      SELECT connectionId, coalesceKey || '#' || i, firstAt, lastAt, uses, protected, record
+      SELECT connectionId, 'capacity-' || sequence || ':' || i, firstAt, lastAt, uses, protected, record
       FROM n, veil_connection_usage WHERE sequence = ?`,
         )
         .run(times, sequence),
@@ -509,6 +530,161 @@ it("lets young refusals hold an owner above the cap until they reach 90 days", a
     await expect(s.refused()).rejects.toMatchObject({ code: "denied" });
     // The refusals reached 90 days and aged out through retention alone.
     expect(s.rows()).toBe(2);
+  } finally {
+    h.database.close();
+  }
+});
+
+it("searches the age index instead of scanning unexpired audit history", async () => {
+  const plans: string[] = [];
+  const h = fixture(
+    () => 7_000_000,
+    (database, statement, ...bindings) => {
+      if (
+        statement.includes("FROM veil_connection_usage") &&
+        statement.includes("lastAt") &&
+        (statement.startsWith("DELETE") || statement.startsWith("SELECT"))
+      )
+        for (const row of database
+          .prepare(`EXPLAIN QUERY PLAN ${statement}`)
+          .all(...bindings))
+          plans.push(String(row.detail));
+    },
+  );
+  try {
+    const s = await bound(h);
+    await s.ok();
+    Effect.runSync(h.connections.audit("owner", s.connectionId));
+    expect(
+      plans.some((plan) => plan.includes("SEARCH veil_connection_usage")),
+    ).toBe(true);
+    expect(
+      plans.filter((plan) => plan.includes("SCAN veil_connection_usage")),
+    ).toEqual([]);
+  } finally {
+    h.database.close();
+  }
+});
+
+it("preserves live audit rows exactly through bulk expiry and continues coalescing", async () => {
+  let now = 7_000_000;
+  const h = fixture(() => now);
+  try {
+    const s = await bound(h);
+    const born = now;
+    await expect(s.refused()).rejects.toMatchObject({ code: "denied" });
+    s.copy(1, 1_024);
+    now = born + 90 * 24 * 60 * 60 * 1_000 - 1;
+    await s.ok();
+    await expect(s.refused()).rejects.toMatchObject({ code: "denied" });
+    const survivors = h.database
+      .prepare(
+        "SELECT * FROM veil_connection_usage WHERE lastAt = ? ORDER BY sequence",
+      )
+      .all(now);
+    expect(survivors).toHaveLength(3);
+    const high = survivors.at(-1)?.sequence;
+    now += 1;
+    const audit = Effect.runSync(h.connections.audit("owner", s.connectionId));
+    expect(audit).toHaveLength(3);
+    expect(
+      h.database
+        .prepare("SELECT * FROM veil_connection_usage ORDER BY sequence")
+        .all(),
+    ).toEqual(survivors);
+    await s.ok();
+    expect(
+      Effect.runSync(h.connections.audit("owner", s.connectionId)).map(
+        (row) => row.count,
+      ),
+    ).toEqual([2, 2, 1]);
+    now += 60_000;
+    await expect(s.refused()).rejects.toMatchObject({ code: "denied" });
+    const next = h.database
+      .prepare("SELECT MAX(sequence) AS n FROM veil_connection_usage")
+      .get()?.n;
+    expect(Number(next)).toBeGreaterThan(Number(high));
+  } finally {
+    h.database.close();
+  }
+});
+
+it("expires a mixed history when more live rows remain than can be compacted", async () => {
+  let now = 7_000_000;
+  const h = fixture(() => now);
+  try {
+    const s = await bound(h);
+    const born = now;
+    await expect(s.refused()).rejects.toMatchObject({ code: "denied" });
+    s.copy(1, 1_024);
+    now = born + 90 * 24 * 60 * 60 * 1_000 - 1;
+    await s.ok();
+    const placed = h.database
+      .prepare(
+        "SELECT sequence FROM veil_connection_usage WHERE protected = 0 ORDER BY sequence LIMIT 1",
+      )
+      .get()?.sequence;
+    s.copy(Number(placed), 1_024);
+    const survivors = h.database
+      .prepare(
+        "SELECT * FROM veil_connection_usage WHERE lastAt = ? ORDER BY sequence",
+      )
+      .all(now);
+    expect(survivors).toHaveLength(1_026);
+    now += 1;
+    Effect.runSync(h.connections.audit("owner", s.connectionId));
+    expect(
+      h.database
+        .prepare("SELECT * FROM veil_connection_usage ORDER BY sequence")
+        .all(),
+    ).toEqual(survivors);
+    now += 90 * 24 * 60 * 60 * 1_000;
+    expect(
+      Effect.runSync(h.connections.audit("owner", s.connectionId)),
+    ).toEqual([]);
+    expect(s.rows()).toBe(0);
+  } finally {
+    h.database.close();
+  }
+});
+
+it("rolls bulk expiry back and refuses sending when a live audit row cannot be restored", async () => {
+  let now = 7_000_000;
+  const h = fixture(() => now);
+  try {
+    const s = await bound(h);
+    const born = now;
+    await expect(s.refused()).rejects.toMatchObject({ code: "denied" });
+    s.copy(1, 1_024);
+    now = born + 90 * 24 * 60 * 60 * 1_000 - 1;
+    await s.ok();
+    const before = h.database
+      .prepare("SELECT * FROM veil_connection_usage ORDER BY sequence")
+      .all();
+    const sent = h.sent.length;
+    h.database
+      .exec(`CREATE TRIGGER refuse_audit_restore BEFORE INSERT ON veil_connection_usage
+      WHEN NEW.sequence > 0 BEGIN SELECT RAISE(ABORT, 'audit restore failed'); END`);
+    now += 1;
+    const failure = await s.ok().catch((cause: unknown) => cause);
+    expect(failure).toBeInstanceOf(ConnectionsError);
+    if (!(failure instanceof ConnectionsError))
+      throw new Error("Expected typed audit failure");
+    expect(failure.code).toBe("unavailable");
+    expect(failure.cause).toBeInstanceOf(Error);
+    if (!(failure.cause instanceof Error))
+      throw new Error("Expected SQLite error cause");
+    expect(failure.cause.message).toContain("audit restore failed");
+    expect(h.sent).toHaveLength(sent);
+    expect(
+      h.database
+        .prepare("SELECT * FROM veil_connection_usage ORDER BY sequence")
+        .all(),
+    ).toEqual(before);
+    h.database.exec("DROP TRIGGER refuse_audit_restore");
+    await s.ok();
+    expect(s.rows()).toBe(2);
+    expect(h.sent).toHaveLength(sent + 1);
   } finally {
     h.database.close();
   }
