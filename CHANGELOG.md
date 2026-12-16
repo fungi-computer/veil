@@ -1,5 +1,16 @@
 # @fungi.computer/veil
 
+## 0.13.3
+
+### Patch Changes
+
+- Changes since 0.13.2:
+
+  - fix(veil): budget sqlite capacity tests for shared ci
+
+- @fungi.computer/forage@0.8.12
+  - @fungi.computer/mycelium@0.6.13
+
 ## 0.13.2
 
 ### Patch Changes

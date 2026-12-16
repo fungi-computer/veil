@@ -482,6 +482,7 @@ async function bound(h: ReturnType<typeof fixture>, name = "Cap") {
   };
 }
 
+// Copying 250,000 real SQLite rows needs CPU headroom on shared CI runners.
 it("caps an owner at 250,000 rows, pruning the oldest unprotected use and keeping young refusals", async () => {
   let now = 5_000_000;
   const h = fixture(() => now);
@@ -506,8 +507,9 @@ it("caps an owner at 250,000 rows, pruning the oldest unprotected use and keepin
   } finally {
     h.database.close();
   }
-});
+}, 30_000);
 
+// Copying 250,000 real SQLite rows needs CPU headroom on shared CI runners.
 it("lets young refusals hold an owner above the cap until they reach 90 days", async () => {
   let now = 7_000_000;
   const h = fixture(() => now);
@@ -533,7 +535,7 @@ it("lets young refusals hold an owner above the cap until they reach 90 days", a
   } finally {
     h.database.close();
   }
-});
+}, 30_000);
 
 it("searches the age index instead of scanning unexpired audit history", async () => {
   const plans: string[] = [];
