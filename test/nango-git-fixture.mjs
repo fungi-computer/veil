@@ -1,3 +1,4 @@
+import { signalProcessGroup } from "../../../tooling/proof-runner/process-group.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -5,7 +6,6 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { networkInterfaces, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
-import process from "node:process";
 import { clearTimeout, setTimeout } from "node:timers";
 
 const exec = promisify(execFile);
@@ -36,7 +36,7 @@ export async function startGitFixture({
           : Promise.resolve();
       const killGroup = (signal) => {
         try {
-          process.kill(-server.pid, signal);
+          signalProcessGroup(server.pid, signal);
         } catch (error) {
           if (error.code !== "ESRCH") throw error;
         }

@@ -22,6 +22,8 @@
     "package/dist/connections/mcp-agent.js",
     "package/dist/connections/migrations/001-subject-grants.d.ts",
     "package/dist/connections/migrations/001-subject-grants.js",
+    "package/dist/connections/migrations/002-tool-effects.d.ts",
+    "package/dist/connections/migrations/002-tool-effects.js",
     "package/dist/connections/nango.d.ts",
     "package/dist/connections/nango.js",
     "package/dist/connections/oauth-flow.d.ts",

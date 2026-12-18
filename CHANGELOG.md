@@ -1,5 +1,26 @@
 # @fungi.computer/veil
 
+## 0.14.0
+
+### Minor Changes
+
+- Changes since 0.13.7:
+
+  - fix(repository): mark stranger required for braid, computer and veil
+  - feat(repository): prove the seven remaining public packages with the
+    stranger pack check
+  - fix(repository): hash the process group helper for six test tasks and brace
+    helper test arrows
+  - fix(packages): list the packed files that drifted from the stranger
+    inventories
+  - fix(repository): signal process groups in packages and apps only through
+    guarded helpers
+
+### Patch Changes
+
+- @fungi.computer/mycelium@0.6.18
+  - @fungi.computer/forage@0.8.15
+
 ## 0.13.7
 
 ### Patch Changes
