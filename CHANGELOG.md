@@ -1,5 +1,20 @@
 # @fungi.computer/veil
 
+## 0.14.9
+
+### Patch Changes
+
+- Changes since 0.14.8:
+
+  - fix(tooling): pack each package once for every stranger proof
+
+- Updated dependencies
+- Updated dependencies
+- Updated dependencies
+  - @fungi.computer/cairn@0.1.2
+  - @fungi.computer/forage@0.8.22
+  - @fungi.computer/mycelium@0.6.27
+
 ## 0.14.8
 
 ### Patch Changes
