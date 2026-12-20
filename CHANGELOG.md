@@ -1,5 +1,15 @@
 # @fungi.computer/veil
 
+## 0.14.12
+
+### Patch Changes
+
+- Republish current source after an earlier publication advanced npm beyond the
+  source version.
+- Updated dependencies
+  - @fungi.computer/forage@0.8.25
+  - @fungi.computer/mycelium@0.6.30
+
 ## 0.14.10
 
 ### Patch Changes
