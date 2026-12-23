@@ -526,3 +526,171 @@ describe("an authorization Nango runs", () => {
     expect(await call(h.connections)).toBe("ok");
   });
 });
+
+it.each([500, 502, 503, 504])(
+  "keeps a proxy %s from being attributed to the connected service",
+  async (status) => {
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve(
+        new Response(
+          "Private proxy failure details must not reach the caller",
+          { status },
+        ),
+      ),
+    );
+    const custody = createNangoCustody(nangoOptions);
+    expect(
+      await code(
+        custody.inject(
+          address,
+          "held-connection",
+          new Request("https://api.example.com/v1/pets"),
+        ),
+      ),
+    ).toBe("unavailable");
+  },
+);
+
+it.each([400, 401, 403, 429])(
+  "preserves the service's ordinary %s refusal through the proxy",
+  async (status) => {
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve(new Response("refused", { status })),
+    );
+    const response = await run(
+      createNangoCustody(nangoOptions).inject(
+        address,
+        "held-connection",
+        new Request("https://api.example.com/v1/pets"),
+      ),
+    );
+    expect(response.status).toBe(status);
+    expect(await response.text()).toBe("refused");
+  },
+);
+
+it.each(["POST", "PUT", "PATCH", "DELETE"])(
+  "does not invite a blind retry after an ambiguous proxy failure on %s",
+  async (method) => {
+    const sent = vi.fn(() =>
+      Promise.resolve(new Response("private failure", { status: 503 })),
+    );
+    vi.stubGlobal("fetch", sent);
+    await expect(
+      run(
+        createNangoCustody(nangoOptions).inject(
+          address,
+          "held-connection",
+          new Request("https://api.example.com/v1/pets", { method }),
+        ),
+      ),
+    ).rejects.toMatchObject({
+      code: "outcome_unknown",
+      message:
+        "This change may have gone through. Check the connected service before trying it again.",
+    });
+    expect(sent).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each(["GET", "HEAD", "OPTIONS"])(
+  "keeps the existing unavailable cause for a safe %s read",
+  async (method) => {
+    const sent = vi.fn(() =>
+      Promise.resolve(new Response(null, { status: 503 })),
+    );
+    vi.stubGlobal("fetch", sent);
+    expect(
+      await code(
+        createNangoCustody(nangoOptions).inject(
+          address,
+          "held-connection",
+          new Request("https://api.example.com/v1/pets", { method }),
+        ),
+      ),
+    ).toBe("unavailable");
+    expect(sent).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each(
+  ["POST", "PUT", "PATCH", "DELETE"].flatMap((method) =>
+    ["connection", "timeout"].map((kind) => ({ method, kind })),
+  ),
+)(
+  "warns to check first when a dispatched $method fails with $kind",
+  async ({ method, kind }) => {
+    const controller = new AbortController();
+    const sent = vi.fn(
+      (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        if (kind === "connection")
+          return Promise.reject(new TypeError("synthetic connection lost"));
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => {
+              reject(new DOMException("synthetic timeout", "TimeoutError"));
+            },
+            { once: true },
+          );
+          controller.abort(
+            new DOMException("synthetic timeout", "TimeoutError"),
+          );
+        });
+      },
+    );
+    vi.stubGlobal("fetch", sent);
+    await expect(
+      run(
+        createNangoCustody(nangoOptions).inject(
+          address,
+          "held-connection",
+          new Request("https://api.example.com/v1/pets", {
+            method,
+            signal: controller.signal,
+          }),
+        ),
+      ),
+    ).rejects.toMatchObject({
+      code: "outcome_unknown",
+      message:
+        "This change may have gone through. Check the connected service before trying it again.",
+    });
+    expect(sent).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("keeps a failed read unavailable after dispatch", async () => {
+  vi.stubGlobal("fetch", () =>
+    Promise.reject(new TypeError("synthetic connection lost")),
+  );
+  expect(
+    await code(
+      createNangoCustody(nangoOptions).inject(
+        address,
+        "held-connection",
+        new Request("https://api.example.com/v1/pets"),
+      ),
+    ),
+  ).toBe("unavailable");
+});
+
+it("does not claim a write may have run when it was cancelled before dispatch", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  const sent = vi.fn<typeof fetch>();
+  vi.stubGlobal("fetch", sent);
+  expect(
+    await code(
+      createNangoCustody(nangoOptions).inject(
+        address,
+        "held-connection",
+        new Request("https://api.example.com/v1/pets", {
+          method: "POST",
+          signal: controller.signal,
+        }),
+      ),
+    ),
+  ).toBe("unavailable");
+  expect(sent).not.toHaveBeenCalled();
+});

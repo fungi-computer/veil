@@ -101,7 +101,7 @@ export function connectionsSource(input: {
                             kind: "OperationFailed",
                             message:
                               cause instanceof ConnectionsError
-                                ? cause.code
+                                ? cause.message
                                 : "unavailable",
                           },
                           rawCause: cause,

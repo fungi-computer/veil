@@ -40,15 +40,18 @@ const decode = <A, I>(schema: Schema.Codec<A, I>, raw: string): A => {
     throw new ConnectionsError("invalid_response", { cause });
   }
 };
-/** Nango says no body of ours is wrong; any failure to speak with it is an outage. */
-const outage = (cause: unknown) =>
+/** A dispatched write may have run even if Nango cannot return its answer. */
+const outage = (cause: unknown, sentWrite = false) =>
   cause instanceof ConnectionsError
     ? cause
     : cause instanceof VeilError
       ? new ConnectionsError(
           cause.code === "invalid_response"
             ? "invalid_response"
-            : "unavailable",
+            : sentWrite &&
+                (cause.code === "cancelled" || cause.code === "unavailable")
+              ? "outcome_unknown"
+              : "unavailable",
           { cause },
         )
       : new ConnectionsError("unavailable", { cause });
@@ -128,21 +131,31 @@ export function createNangoCustody(
         headers.set("Connection-Id", locator);
         headers.set("Base-Url-Override", target.origin);
         headers.set("Retries", "0");
-        const response = await http.call(
-          `/proxy${target.pathname}${target.search}`,
-          request.signal,
-          {
+        const write = !["GET", "HEAD", "OPTIONS"].includes(request.method);
+        // A request cancelled before dispatch cannot have changed the service.
+        request.signal.throwIfAborted();
+        const response = await http
+          .call(`/proxy${target.pathname}${target.search}`, request.signal, {
             method: request.method,
             headers,
             body: request.method === "GET" ? null : request.body,
             // Native Node fetch requires this for a stream; Workers accepts it.
             duplex: "half",
-          },
-        );
+          })
+          .catch((cause: unknown) => {
+            throw outage(cause, write);
+          });
         // Nango's own refusal of a connection it no longer holds is not the provider's answer.
         if (response.status === 404) {
           await response.body?.cancel();
           throw new ConnectionsError("reconnect_required");
+        }
+        // A proxy 5xx cannot prove the connected service refused the request:
+        // Nango or its load balancer can produce it before reaching that service.
+        // Keep private failure bodies out of the service response and public copy.
+        if (response.status >= 500) {
+          await response.body?.cancel();
+          throw new ConnectionsError(write ? "outcome_unknown" : "unavailable");
         }
         return response;
       }),

@@ -1,5 +1,19 @@
 # @fungi.computer/veil
 
+## 0.14.17
+
+### Patch Changes
+
+- Changes since 0.14.16:
+
+  - fix(veil): preserve uncertainty after interrupted writes
+  - fix(veil): preserve uncertain connection write outcomes
+  - fix(veil): keep proxy failures distinct from service refusals
+
+- Updated dependencies
+  - @fungi.computer/mycelium@0.6.35
+  - @fungi.computer/forage@0.8.29
+
 ## 0.14.16
 
 ### Patch Changes

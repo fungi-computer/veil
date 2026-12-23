@@ -14,7 +14,9 @@ export type ConnectionsRefusal =
   | "invalid_response"
   /** The provider's rate limit refused the request; retry later. */
   | "rate_limited"
-  | "unavailable";
+  | "unavailable"
+  /** A changing request was sent, but its result cannot establish whether it ran. */
+  | "outcome_unknown";
 
 /** Fixed codes only: upstream bodies, URLs and credential bytes never enter errors. */
 export class ConnectionsError extends Error {
@@ -23,7 +25,12 @@ export class ConnectionsError extends Error {
     readonly code: ConnectionsRefusal,
     options?: ErrorOptions,
   ) {
-    super(code, options);
+    super(
+      code === "outcome_unknown"
+        ? "This change may have gone through. Check the connected service before trying it again."
+        : code,
+      options,
+    );
   }
 }
 
