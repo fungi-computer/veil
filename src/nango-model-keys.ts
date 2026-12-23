@@ -53,17 +53,24 @@ export function createNangoModelKeyCustodian(
       headers.set("Connection-Id", access.locator);
       headers.set("Base-Url-Override", target.origin);
       headers.set("Retries", "0");
-      return await http.call(
-        `/proxy${target.pathname}${target.search}`,
-        request.signal,
-        {
-          method: request.method,
-          headers,
-          body: request.method === "GET" ? null : request.body,
-          // Native Node fetch requires this for a stream; Workers accepts it.
-          duplex: "half",
-        },
-      );
+      try {
+        return await http.call(
+          `/proxy${target.pathname}${target.search}`,
+          request.signal,
+          {
+            method: request.method,
+            headers,
+            body: request.method === "GET" ? null : request.body,
+            // Native Node fetch requires this for a stream; Workers accepts it.
+            duplex: "half",
+          },
+        );
+      } catch (cause) {
+        // The provider may have done and charged the work, so this is no refusal.
+        throw cause instanceof VeilError && cause.code === "unavailable"
+          ? new VeilError("unanswered", cause)
+          : cause;
+      }
     },
     async remove(access, signal) {
       return http.removeConnection(

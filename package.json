@@ -1,6 +1,6 @@
 {
   "name": "@fungi.computer/veil",
-  "version": "0.14.15",
+  "version": "0.14.16",
   "author": "Levi <levi@technomancy.dev>",
   "description": "Team-authorized credential custody and provider access",
   "type": "module",
@@ -94,6 +94,10 @@
     "./connections/source": {
       "types": "./dist/connections/source.d.ts",
       "import": "./dist/connections/source.js"
+    },
+    "./ai-gateway-privacy": {
+      "types": "./dist/ai-gateway-privacy.d.ts",
+      "import": "./dist/ai-gateway-privacy.js"
     }
   },
   "files": [
@@ -112,7 +116,7 @@
   "dependencies": {
     "@fungi.computer/cairn": "0.1.2",
     "@fungi.computer/forage": "0.8.28",
-    "@fungi.computer/mycelium": "0.6.33",
+    "@fungi.computer/mycelium": "0.6.34",
     "@modelcontextprotocol/client": "2.0.0",
     "@nangohq/node": "0.71.6",
     "effect": "4.0.2",

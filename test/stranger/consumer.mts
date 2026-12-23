@@ -1,3 +1,4 @@
+import { aiGatewayHeaders } from "@fungi.computer/veil/ai-gateway-privacy";
 import {
   createPublicEgressPolicy,
   validatePublicEgressPolicyEntries,
@@ -12,3 +13,8 @@ const valid: boolean = validatePublicEgressPolicyEntries(configuration);
 const policy: ReturnType<typeof createPublicEgressPolicy> =
   createPublicEgressPolicy(configuration);
 void { valid, policy };
+
+const gatewayHeaders: Record<string, string> = aiGatewayHeaders({
+  "CF-AIG-Collect-Log-Payload": "true",
+});
+void gatewayHeaders;

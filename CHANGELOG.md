@@ -1,5 +1,17 @@
 # @fungi.computer/veil
 
+## 0.14.16
+
+### Patch Changes
+
+- Changes since 0.14.15:
+
+  - fix(hub): send a call on a Team's own key again only when it cost nothing
+  - fix: keep ai payloads out of gateway logs
+  - fix(hub): require the gateway for paid media and search
+
+- @fungi.computer/mycelium@0.6.34
+
 ## 0.14.15
 
 ### Patch Changes

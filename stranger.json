@@ -2,6 +2,8 @@
   "expectedTarballFiles": [
     "package/LICENSE",
     "package/README.md",
+    "package/dist/ai-gateway-privacy.d.ts",
+    "package/dist/ai-gateway-privacy.js",
     "package/dist/best-effort-cleanup.d.ts",
     "package/dist/best-effort-cleanup.js",
     "package/dist/connections/cleanup.d.ts",

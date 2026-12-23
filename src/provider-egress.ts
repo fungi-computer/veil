@@ -1,3 +1,4 @@
+import { aiGatewayHeaders } from "./ai-gateway-privacy.js";
 import { z } from "zod";
 import { VeilError } from "./index.js";
 import { createKnownValueRedactor } from "./redaction.js";
@@ -14,8 +15,8 @@ import { createKnownValueRedactor } from "./redaction.js";
  * - `camel`: Camel's hosted stream, `Authorization: Bearer`.
  * - `ai-gateway`: Cloudflare AI Gateway's OpenAI-compatible route, with the
  *   gateway token as `cf-aig-authorization` and no `Authorization`.
- * - `parallel`: Parallel Search, directly or through the AI Gateway's
- *   `/parallel` route, with `x-api-key`.
+ * - `parallel`: Parallel Search through the AI Gateway's `/parallel` route,
+ *   with the provider's `x-api-key` and the gateway's `cf-aig-authorization`.
  * - `ai-gateway-logs`: Cloudflare's API log read used for usage
  *   reconciliation, `Authorization: Bearer` with the gateway token.
  * - `sanctions-screen`: the official OFAC SDN XML export, without a key.
@@ -44,7 +45,6 @@ export type ProviderRoute =
   "camel" | "ai-gateway" | "parallel" | "ai-gateway-logs" | "sanctions-screen";
 
 const CAMEL_BASE = "https://stream.camelai.com/v1";
-const PARALLEL_BASE = "https://api.parallel.ai";
 const GATEWAY_ORIGIN = "https://gateway.ai.cloudflare.com";
 const CLOUDFLARE_API_ORIGIN = "https://api.cloudflare.com";
 const OFAC_SDN =
@@ -75,6 +75,7 @@ export type KeyedRoutes = Readonly<Record<string, KeyedRoute>>;
 type Target = Readonly<{
   base: URL;
   credential?: string;
+  gatewayCredential?: string;
   keyed?: KeyedRoute;
 }>;
 
@@ -174,14 +175,13 @@ function target(
     }
     case "parallel": {
       const credential = present(env.PARALLEL_API_KEY);
-      if (credential === undefined) return undefined;
+      const gatewayCredential = present(env.AI_GATEWAY_AUTH_TOKEN);
       const scope = gatewayScope(env);
-      return {
-        base: new URL(
-          scope === undefined ? PARALLEL_BASE : `${scope}/parallel`,
-        ),
-        credential,
-      };
+      return credential === undefined ||
+        gatewayCredential === undefined ||
+        scope === undefined
+        ? undefined
+        : { base: new URL(`${scope}/parallel`), credential, gatewayCredential };
     }
     case "ai-gateway-logs": {
       const credential = present(env.AI_GATEWAY_AUTH_TOKEN);
@@ -214,6 +214,7 @@ function authorize(
   route: ProviderRoute,
   headers: Headers,
   credential: string | undefined,
+  gatewayCredential: string | undefined,
 ): void {
   if (credential === undefined) throw new VeilError("unavailable");
   for (const name of [
@@ -235,7 +236,9 @@ function authorize(
       headers.set("cf-aig-authorization", `Bearer ${credential}`);
       return;
     case "parallel":
+      if (gatewayCredential === undefined) throw new VeilError("unavailable");
       headers.set("x-api-key", credential);
+      headers.set("cf-aig-authorization", `Bearer ${gatewayCredential}`);
       return;
   }
 }
@@ -465,8 +468,17 @@ export function createProviderEgress<const K extends string = never>(
         throw new VeilError("denied");
       if (!isProviderRoute(route) || route === "sanctions-screen")
         return fetchFixed(resolved, request, transport);
-      const headers = new Headers(request.headers);
-      authorize(route, headers, resolved.credential);
+      const headers = new Headers(
+        resolved.base.origin === GATEWAY_ORIGIN
+          ? aiGatewayHeaders(request.headers)
+          : request.headers,
+      );
+      authorize(
+        route,
+        headers,
+        resolved.credential,
+        resolved.gatewayCredential,
+      );
       try {
         return await transport(
           new Request(request, { headers, redirect: "manual" }),

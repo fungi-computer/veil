@@ -330,3 +330,12 @@ production recovery qualification. Suite D separately owns backup/key restore;
 `test/nango-local-custody-suite-d.mjs` is its command entrypoint.
 
 See [`LICENSE`](LICENSE).
+
+## AI Gateway log privacy
+
+Provider egress sends `cf-aig-collect-log-payload: false` on gateway requests,
+replacing any caller value. Native Workers AI hosts use `aiGatewayHeaders` from
+`@fungi.computer/veil/ai-gateway-privacy` for the binding's top-level
+`extraHeaders` dictionary. Metadata remains available for usage and cost
+reconciliation. This policy does not control Logpush exports or erase previously
+stored logs.

@@ -10,6 +10,8 @@ export class VeilError extends Error {
       | "ambiguous"
       | "expired"
       | "unavailable"
+      /** The request may have gone out: its connection failed before an answer. */
+      | "unanswered"
       | "github_not_configured"
       | "cancelled"
       | "reconnect_required"

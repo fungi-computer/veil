@@ -164,7 +164,29 @@ it("attaches exactly the route's own credential and drops any a guest supplies",
     routes[2]?.[1] ?? "",
   );
   expect(search.seen[0]?.headers.get("x-api-key")).toBe(PARALLEL);
-  expect(search.seen[0]?.headers.get("cf-aig-authorization")).toBeNull();
+  expect(search.seen[0]?.headers.get("cf-aig-authorization")).toBe(
+    `Bearer ${GATEWAY}`,
+  );
+});
+
+it("keeps gateway metadata while refusing every caller payload-log override", async () => {
+  for (const [route, url] of routes.filter(
+    ([route]) => route === "ai-gateway" || route === "parallel",
+  )) {
+    for (const value of [undefined, "true", "false", "true, false"]) {
+      const { seen, fetch } = upstream();
+      const headers = new Headers({ "cf-aig-metadata": '{"team":"fixture"}' });
+      if (value !== undefined) headers.set("CF-AIG-Collect-Log-Payload", value);
+      await createProviderEgress(env, { fetch }).fetch(route, url, { headers });
+      expect(seen[0]?.headers.get("cf-aig-collect-log-payload"), route).toBe(
+        "false",
+      );
+      expect(seen[0]?.headers.get("cf-aig-metadata")).toBe(
+        '{"team":"fixture"}',
+      );
+      expect(seen[0]?.headers.has("cf-aig-collect-log")).toBe(false);
+    }
+  }
 });
 
 it("refuses a destination outside the route before the key leaves Veil", async () => {
@@ -226,15 +248,19 @@ it("a route with no credential is unavailable and sends nothing", async () => {
   expect(spy).not.toHaveBeenCalled();
 });
 
-it("parallel falls back to Parallel direct only when no gateway is named", async () => {
-  const { seen, fetch } = upstream();
-  const direct = createProviderEgress(
+it("refuses Parallel without a named gateway before any direct supplier call", async () => {
+  const { fetch, spy } = upstream();
+  const egress = createProviderEgress(
     { PARALLEL_API_KEY: PARALLEL },
     { fetch },
   );
-  expect(direct.baseUrl("parallel")).toBe("https://api.parallel.ai");
-  await direct.fetch("parallel", "https://api.parallel.ai/v1/search");
-  expect(seen[0]?.headers.get("x-api-key")).toBe(PARALLEL);
+  const error = await refusal(
+    egress.fetch("parallel", "https://api.parallel.ai/v1/search"),
+  );
+  expect(error.code).toBe("unavailable");
+  expect(egress.baseUrl("parallel")).toBeNull();
+  expect(spy).not.toHaveBeenCalled();
+  assertNoSecretLeak([String(error)]);
 });
 
 it("reveals no credential value through its own surface", () => {
@@ -283,3 +309,39 @@ it("a route-bound fetch carries the same refusals", async () => {
   expect(spy).not.toHaveBeenCalled();
   expect((await bound(routes[0]?.[1] ?? "")).status).toBe(200);
 });
+
+it.each([
+  [
+    "gateway name",
+    { AI_GATEWAY_ACCOUNT_ID: "acct1", AI_GATEWAY_AUTH_TOKEN: GATEWAY },
+  ],
+  ["account", { AI_GATEWAY_ID: "gw1", AI_GATEWAY_AUTH_TOKEN: GATEWAY }],
+  [
+    "gateway authentication",
+    { AI_GATEWAY_ACCOUNT_ID: "acct1", AI_GATEWAY_ID: "gw1" },
+  ],
+  [
+    "blank gateway name",
+    {
+      AI_GATEWAY_ACCOUNT_ID: "acct1",
+      AI_GATEWAY_ID: "  ",
+      AI_GATEWAY_AUTH_TOKEN: GATEWAY,
+    },
+  ],
+] as const)(
+  "refuses Parallel with missing %s before either credential leaves Veil",
+  async (_, gateway) => {
+    const { fetch, spy } = upstream();
+    const egress = createProviderEgress(
+      { PARALLEL_API_KEY: PARALLEL, ...gateway },
+      { fetch },
+    );
+    const error = await refusal(
+      egress.fetch("parallel", "https://api.parallel.ai/v1/search"),
+    );
+    expect(error.code).toBe("unavailable");
+    expect(egress.baseUrl("parallel")).toBeNull();
+    expect(spy).not.toHaveBeenCalled();
+    assertNoSecretLeak([String(error)]);
+  },
+);

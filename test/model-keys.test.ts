@@ -317,6 +317,25 @@ it("proxies supplier calls through Nango without forwarding caller credentials",
   expect(await response.text()).toBe("data: {}\n\n");
 });
 
+it("tells a request that got no answer from one that was never sent", async () => {
+  const send = (provider: "openai" | "openrouter") =>
+    custodian.send(
+      { locator: "key_1", provider, baseUrl: "https://api.example.com/v1" },
+      new Request("https://api.example.com/v1/chat/completions", {
+        method: "POST",
+        body: "{}",
+      }),
+    );
+  const fetch = vi.fn(() => Promise.reject(new Error("socket closed")));
+  vi.stubGlobal("fetch", fetch);
+  await expect(send("openai")).rejects.toMatchObject({ code: "unanswered" });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await expect(send("openrouter")).rejects.toMatchObject({
+    code: "unavailable",
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
 it("removes a sealed key and reports an absent connection", async () => {
   vi.stubGlobal("fetch", (input: URL, init: RequestInit) => {
     expect(init.method).toBe("DELETE");
