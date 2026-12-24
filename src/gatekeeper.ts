@@ -9,14 +9,16 @@ import { createOpenApiEffects, type OpenApiEffects } from "./openapi-effect.js";
 import { createDnsOverHttpsResolver } from "./model-key-network.js";
 import type { PublicConnect } from "./public-fetch.js";
 import {
-  ConnectionsError,
-  type CustodyProvider,
+  type CustodyAdapter,
+  type StaticOAuthProvider,
 } from "./connections/contract.js";
 import { createGitHubAppCustody, type GitHubAppCustody } from "./github-app.js";
 import {
-  createNangoCustody,
-  type ConnectionsCustodian,
-} from "./connections/nango.js";
+  createGitHubRights,
+  githubSignInProvider,
+  type GitHubRights,
+} from "./github-rights.js";
+import { createNangoCustody } from "./connections/nango.js";
 import { createWebhookTriggerSecrets } from "./webhook-trigger-secrets.js";
 import { createNangoModelKeyCustodian } from "./nango-model-keys.js";
 import { createNangoWorldSeatCustodian } from "./nango-world-seat.js";
@@ -38,10 +40,9 @@ import {
   type ProviderRoute,
 } from "./provider-egress.js";
 import * as Schema from "effect/Schema";
-import * as Exit from "effect/Exit";
 
 /**
- * The Gatekeeper: the one place the Hub's Nango key, webhook signing key,
+ * The Gatekeeper: the one place the Hub's Nango key,
  * provider/model-key integration ids, and platform provider keys (Camel, the
  * AI Gateway token, Parallel) are read out of the Worker environment and
  * turned into a custodian or egress. These `configured*` functions are the custody
@@ -56,7 +57,6 @@ import * as Exit from "effect/Exit";
 
 export { providerFetch };
 export type { KeyedRoute, KeyedRoutes, ProviderEgress, ProviderRoute };
-export type { ConnectionsCustodian };
 
 /** Private Worker bindings, never Team storage or public response fields. */
 export type VeilBindings = ProviderKeyBindings &
@@ -69,23 +69,15 @@ export type VeilBindings = ProviderKeyBindings &
     OPENAPI_CREDENTIAL_PREVIOUS_KEYS?: string;
     NANGO_SERVER_URL?: string;
     NANGO_API_KEY?: string;
-    NANGO_WEBHOOK_SIGNING_KEY?: string;
-    /** The GitHub REST sign-in integration; it joins the connections sign-in list. */
-    NANGO_GITHUB_INTEGRATION_ID?: string;
     /** The Nango `github-app` integration that hands a Computer its installation token. */
     NANGO_GITHUB_APP_INTEGRATION_ID?: string;
+    /** The Fungi GitHub App's own sign-in: it proves who may open a repository. */
+    GITHUB_CLIENT_ID?: string;
+    GITHUB_CLIENT_SECRET?: string;
+    /** The App's name in `github.com/apps/<slug>`, where a person installs it. */
+    GITHUB_APP_SLUG?: string;
     /** API-key integration that holds pasted credentials for Team connections. */
     NANGO_CONNECTIONS_INTEGRATION_ID?: string;
-    /**
-     * Nango integrations an owner may sign in through for connections, as a
-     * JSON object from integration id to `{ "apiOrigins": ["https://…"] }`:
-     * the only origins that integration's credential is sent to.
-     */
-    NANGO_CONNECTIONS_OAUTH_INTEGRATIONS?: string;
-    /** Public Connect UI base that Nango's issued links must stay under. */
-    NANGO_CONNECT_BASE_URL?: string;
-    /** Public Nango API origin the Connect UI in the browser must call. */
-    NANGO_PUBLIC_API_URL?: string;
     /** Nango API-key integrations holding Team and personal model keys. */
     NANGO_ANTHROPIC_KEY_INTEGRATION_ID?: string;
     NANGO_OPENAI_KEY_INTEGRATION_ID?: string;
@@ -108,13 +100,10 @@ export type VeilBindings = ProviderKeyBindings &
  */
 export function configuredConnectionsCustody(
   env: VeilBindings,
-): ConnectionsCustodian | undefined {
+): CustodyAdapter | undefined {
   if (
     !env.NANGO_SERVER_URL ||
     !env.NANGO_API_KEY ||
-    !env.NANGO_WEBHOOK_SIGNING_KEY ||
-    !env.NANGO_CONNECT_BASE_URL ||
-    !env.NANGO_PUBLIC_API_URL ||
     !env.NANGO_CONNECTIONS_INTEGRATION_ID
   )
     return undefined;
@@ -122,79 +111,70 @@ export function configuredConnectionsCustody(
     return createNangoCustody({
       serverUrl: env.NANGO_SERVER_URL,
       apiKey: env.NANGO_API_KEY,
-      webhookSigningKey: env.NANGO_WEBHOOK_SIGNING_KEY,
       staticIntegrationId: env.NANGO_CONNECTIONS_INTEGRATION_ID,
-      connectBaseUrl: env.NANGO_CONNECT_BASE_URL,
-      publicApiUrl: env.NANGO_PUBLIC_API_URL,
     });
   } catch {
     throw new VeilError("unavailable");
   }
 }
 
-/** GitHub's REST API: the only place the GitHub REST integration's token may go. */
-const GITHUB_REST_ORIGIN = "https://api.github.com";
-
-const custodyProvidersJson = Schema.fromJsonString(
-  Schema.Record(
-    Schema.String.pipe(
-      Schema.check(Schema.isPattern(/^[A-Za-z0-9_.:-]{1,128}$/u)),
-    ),
-    Schema.Struct({
-      apiOrigins: Schema.Array(Schema.String).pipe(
-        Schema.check(Schema.isMinLength(1), Schema.isMaxLength(16)),
-      ),
-    }),
-  ),
-);
-const isHttpsOrigin = (value: string) =>
-  URL.canParse(value) &&
-  new URL(value).protocol === "https:" &&
-  new URL(value).origin === value;
-
-/**
- * The Nango integrations an owner may sign in through for connections, each
- * pinned to the origins its credential may reach. Absent or malformed means
- * none: a sign-in through an undeclared integration is refused, never guessed.
- */
-export function configuredConnectionsCustodyProviders(
-  env: VeilBindings,
-): Readonly<Record<string, CustodyProvider>> {
-  const raw = env.NANGO_CONNECTIONS_OAUTH_INTEGRATIONS;
-  const decoded =
-    raw === undefined || raw.trim() === ""
-      ? undefined
-      : Schema.decodeUnknownExit(custodyProvidersJson)(raw);
-  const operator =
-    decoded === undefined || Exit.isFailure(decoded) ? {} : decoded.value;
-  const declared: Record<string, CustodyProvider> = {};
-  for (const [id, provider] of Object.entries(operator))
-    if (provider.apiOrigins.every(isHttpsOrigin)) declared[id] = provider;
-  // GitHub REST is pinned to its API host whatever the operator declared.
-  const rest = env.NANGO_GITHUB_INTEGRATION_ID;
-  if (rest !== undefined && rest !== "")
-    declared[rest] = { apiOrigins: [GITHUB_REST_ORIGIN] };
-  const app = configuredGitHubAppIntegration(env);
-  return Object.fromEntries(
-    Object.entries(declared).filter(([id]) => id !== app),
-  );
-}
-
 /**
  * The Nango `github-app` integration through which a Computer's git gets its
- * installation token. It is its own thing: never in the generic list, and
- * never the same integration as GitHub REST.
+ * installation token.
  */
 export function configuredGitHubAppIntegration(
   env: VeilBindings,
 ): string | undefined {
   const id = env.NANGO_GITHUB_APP_INTEGRATION_ID;
-  if (id === undefined || id === "" || id === env.NANGO_GITHUB_INTEGRATION_ID)
-    return undefined;
-  return id;
+  return id === undefined || id === "" ? undefined : id;
 }
 
-/** Nango's GitHub App custody for Computers; absent when any binding is. */
+/**
+ * GitHub's REST API with a person's own GitHub rights, for a connection. The
+ * Hub runs this sign-in, so it returns to the member who began it.
+ */
+export function configuredGitHubSignIn(
+  env: VeilBindings,
+): StaticOAuthProvider | undefined {
+  const clientId = env.GITHUB_CLIENT_ID?.trim();
+  const clientSecret = env.GITHUB_CLIENT_SECRET?.trim();
+  return clientId && clientSecret
+    ? githubSignInProvider({ clientId, clientSecret })
+    : undefined;
+}
+
+/** What a Computer's git needs of GitHub: proof of a person's rights, and the App's token. */
+export type ComputerGitHub = Readonly<{
+  rights: GitHubRights;
+  custody: GitHubAppCustody;
+  /** Where a person installs the App or adds a repository to it. */
+  installUrl: (state: string) => string;
+}>;
+
+/** GitHub for a Computer's git; absent when any binding is, so nothing works by halves. */
+export function configuredComputerGitHub(
+  env: VeilBindings,
+  callbackUrl: string | undefined,
+): ComputerGitHub | undefined {
+  const custody = configuredGitHubAppCustody(env);
+  const provider = configuredGitHubSignIn(env);
+  const slug = env.GITHUB_APP_SLUG?.trim();
+  if (!custody || !provider || !slug || callbackUrl === undefined)
+    return undefined;
+  return {
+    custody,
+    rights: createGitHubRights({ provider, callbackUrl }),
+    installUrl: (state) => {
+      const page = new URL(
+        `https://github.com/apps/${encodeURIComponent(slug)}/installations/new`,
+      );
+      page.searchParams.set("state", state);
+      return page.href;
+    },
+  };
+}
+
+/** Nango's hold on GitHub App installations alone; enough to delete one. */
 export function configuredGitHubAppCustody(
   env: VeilBindings,
 ): GitHubAppCustody | undefined {
@@ -202,21 +182,13 @@ export function configuredGitHubAppCustody(
   if (
     appIntegrationId === undefined ||
     !env.NANGO_SERVER_URL ||
-    !env.NANGO_API_KEY ||
-    !env.NANGO_WEBHOOK_SIGNING_KEY ||
-    !env.NANGO_CONNECT_BASE_URL ||
-    !env.NANGO_PUBLIC_API_URL ||
-    !env.NANGO_CONNECTIONS_INTEGRATION_ID
+    !env.NANGO_API_KEY
   )
     return undefined;
   try {
     return createGitHubAppCustody({
       serverUrl: env.NANGO_SERVER_URL,
       apiKey: env.NANGO_API_KEY,
-      webhookSigningKey: env.NANGO_WEBHOOK_SIGNING_KEY,
-      staticIntegrationId: env.NANGO_CONNECTIONS_INTEGRATION_ID,
-      connectBaseUrl: env.NANGO_CONNECT_BASE_URL,
-      publicApiUrl: env.NANGO_PUBLIC_API_URL,
       appIntegrationId,
     });
   } catch {
@@ -325,64 +297,6 @@ export function configuredModelKeyEgress(
     custodian: () => configuredModelKeyCustodian(env),
     ownerIsMember: options.ownerIsMember,
   });
-}
-
-/** The decoded key must name an integration this host runs a sign-in through;
- * the maintained custodian then verifies the original signed body. The GitHub
- * App integration settles only a Computer's git, a generic one only a
- * connection: neither can settle the other's attempt. */
-export async function verifyVeilWebhook(
-  env: VeilBindings,
-  rawBody: string,
-  signature: string,
-) {
-  const generic = Object.keys(configuredConnectionsCustodyProviders(env));
-  const app = configuredGitHubAppIntegration(env);
-  if (generic.length === 0 && app === undefined)
-    throw new VeilError("github_not_configured");
-  const decoded = Schema.decodeUnknownExit(
-    Schema.fromJsonString(
-      Schema.Struct({
-        providerConfigKey: Schema.NonEmptyString,
-      }),
-    ),
-  )(rawBody);
-  if (Exit.isFailure(decoded)) throw new VeilError("invalid_completion");
-  const key = decoded.value.providerConfigKey;
-  const profile = generic.includes(key)
-    ? ("connections" as const)
-    : key === app
-      ? ("computer-git" as const)
-      : undefined;
-  if (profile === undefined) throw new VeilError("invalid_completion");
-  return {
-    profile,
-    ownerId: await verifiedConnectionOwner(env, rawBody, signature),
-  };
-}
-
-/** The signed sign-in names the Team that began it; only a verified body is believed. */
-async function verifiedConnectionOwner(
-  env: VeilBindings,
-  rawBody: string,
-  signature: string,
-): Promise<string> {
-  const custody = configuredConnectionsCustody(env);
-  if (custody === undefined) throw new VeilError("unavailable");
-  try {
-    return (await custody.verifyCompletion(rawBody, signature)).ownerId;
-  } catch (cause) {
-    if (cause instanceof ConnectionsError)
-      throw new VeilError(
-        cause.code === "unsupported"
-          ? "unsupported"
-          : cause.code === "unavailable"
-            ? "unavailable"
-            : "invalid_completion",
-        { cause },
-      );
-    throw cause;
-  }
 }
 
 type OpenApiHostConfiguration = {

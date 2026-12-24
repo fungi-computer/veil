@@ -166,4 +166,4 @@ test("native Git clones through the authenticated Nango proxy route", async () =
       }
     }
   }
-}, 60000);
+});

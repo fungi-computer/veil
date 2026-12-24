@@ -219,10 +219,7 @@ async function main() {
     custody: createNangoCustody({
       serverUrl,
       apiKey,
-      webhookSigningKey: "unused-static-ceremony",
       staticIntegrationId: integration,
-      connectBaseUrl: "https://connect.example.com/",
-      publicApiUrl: "https://connect.example.com",
       requestTimeoutMs: 1000,
     }),
     baseUrl,

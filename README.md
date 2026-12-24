@@ -80,47 +80,50 @@ Effect containing `"read"` or `"write"`, using that snapshot for MCP and the
 stored operation table for OpenAPI; unknown names are writes. Agent projections
 include `readTools`, narrowed to the grant. These effects do not grant access.
 
-GitHub REST is an ordinary `openapi` connection with an `oauth` credential:
-through an operator-registered provider on either custody adapter, or through a
-Nango integration. A custodian-run integration is pinned by the host to one
-surface kind and one origin, and the core refuses it at `begin` and again before
-every send, so the credential Nango holds never goes anywhere else. GitHub REST
-is pinned to `api.github.com`.
+The host runs every sign-in: its state and PKCE verifier are bound to the member
+who began it, and it completes only in that member's own session. A custodian
+runs none, so no returning link of another service can finish one here. GitHub
+REST is an ordinary `openapi` connection with an `oauth` credential through the
+App's own sign-in, one of the operator-registered providers. Each provider's
+token is pinned to the origins the operator declared (`api.github.com` for
+GitHub): the core refuses another at `begin` and again before every send.
 
-A Computer's git is not a connection in this core.
-`@fungi.computer/veil/github-app` wraps Nango's `github-app` integration
-(`NANGO_GITHUB_APP_INTEGRATION_ID`, never the same as
-`NANGO_GITHUB_INTEGRATION_ID`): it opens the installation consent, verifies the
-signed completion, finds a lost one, deletes a connection and reads the current
-installation token. The Hub places that token on a request to `github.com` and
-nowhere else.
+A Computer's git is not a connection in this core. `github-rights.ts` is the one
+place that decides a person has a repository: it signs the person in at GitHub,
+asks GitHub which installations and repositories that person can open, and only
+then makes a `RepositoryProof` with their rights (read or push).
+`configuredComputerGitHub` pairs it with `@fungi.computer/veil/github-app`,
+which has Nango's `github-app` integration (`NANGO_GITHUB_APP_INTEGRATION_ID`)
+hold exactly the proven installation. That custody takes a proof and nothing
+else, reads the current installation token and deletes a connection. `current`
+asks GitHub again whether the same account still has the repository; the Hub
+does so before a token reaches a request. The Hub places that token on a request
+to `github.com` and nowhere else.
 
 ## Nango adapter
 
-`createNangoCustody` takes a Nango server origin, API key, a separate webhook
-signing key, one API-key integration for pasted credentials, and the public
-Connect UI base and public API URL. These are host configuration, never browser
-or model input. `connect` returns the Connect document browsers open: Nango's
-issued link, confined to the configured Connect UI and pinned to the public API
-with `apiURL`. `verifyCompletion` verifies the raw callback body with
-`@nangohq/node` before decoding it, and the core settles only an attempt the
-owner began. Unconfigured hosts must report unavailable instead of substituting
-fake custody.
+`createNangoCustody` takes a Nango server origin, an API key and one API-key
+integration for pasted credentials. These are host configuration, never browser
+or model input. It holds pasted (`static`) credentials only. With
+`createSharedCustody`, tokens from a sign-in stay in the host's sealed store and
+a connection without a credential sends straight through. Unconfigured hosts
+must report unavailable instead of substituting fake custody.
 
-`inject` sends through Nango's proxy, which attaches and refreshes the
-credential; the pinned deletion endpoint returns `200 {success:true}` after
-deletion and `400 {error:{code:"unknown_connection"}}` when the connection is
-absent, and only those settle cleanup. The adapter maps a proxy `404` to
-reconnect-required. The pinned server instead returns an ambiguous `400`
-`server_error` when a connection is missing; that failed HTTP response does not
-establish terminal credential invalidity. `find` asks Nango for the one
-connection that carries an attempt's state, actor and Team, so a sign-in whose
-signed completion was lost still settles. Cancellation stops the caller waiting;
-it does not prove upstream work stopped or rolled back.
+`inject` sends through Nango's proxy, which attaches the credential; the pinned
+deletion endpoint returns `200 {success:true}` after deletion and
+`400 {error:{code:"unknown_connection"}}` when the connection is absent, and
+only those settle cleanup. The adapter maps a proxy `404` to reconnect-required.
+The pinned server instead returns an ambiguous `400` `server_error` when a
+connection is missing; that failed HTTP response does not establish terminal
+credential invalidity. Cancellation stops the caller waiting; it does not prove
+upstream work stopped or rolled back.
 
-The host's configuration names the integration through which a Computer's git
-signs in (`NANGO_GITHUB_APP_INTEGRATION_ID`); `NANGO_GITHUB_INTEGRATION_ID`
-joins the integrations an owner may sign in through for REST connections.
+GitHub needs four settings of one GitHub App: `GITHUB_CLIENT_ID` and
+`GITHUB_CLIENT_SECRET` for the sign-in, `GITHUB_APP_SLUG` for the page where
+people install it, and `NANGO_GITHUB_APP_INTEGRATION_ID` for the Nango entry
+that holds its key. Without all four a Computer's private GitHub git is off. In
+that App's settings `https://<hub>/api/git/github/callback` is both one of the
+callback addresses and the Setup URL, with "Redirect on update" on.
 
 ## Public-web door
 

@@ -1,15 +1,15 @@
-import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import {
-  ConnectionsError,
-  type CustodyAddress,
-  type CustodyLookup,
-} from "./connections/contract.js";
-import {
-  createNangoCustody,
-  type NangoCustodyOptions,
-} from "./connections/nango.js";
+import { ConnectionsError } from "./connections/contract.js";
+import { isRepositoryProof, type RepositoryProof } from "./github-rights.js";
 import { createNangoCustodyHttp } from "./nango-custody-http.js";
+
+export type {
+  GitHubPerson,
+  GitHubRepository,
+  GitHubRights,
+  RepositoryAccess,
+  RepositoryProof,
+} from "./github-rights.js";
 
 const tokenResponse = Schema.Struct({
   credentials: Schema.Struct({
@@ -17,76 +17,91 @@ const tokenResponse = Schema.Struct({
     expires_at: Schema.optional(Schema.String),
   }),
 });
-
-/** A completion Nango signed for the GitHub App sign-in, once verified. */
-export type GitHubAppCompletion = Readonly<{
-  teamId: string;
-  state: string;
-  principalId: string;
-  locator: string;
-}>;
+const heldResponse = Schema.Struct({ connection_id: Schema.NonEmptyString });
 
 /**
  * Nango's `github-app` integration as the one source of a Computer's GitHub
- * token. Nango holds the App's credentials and returns an installation token
- * limited to the repositories the person picked at install. The token is read
- * here, in memory, to be placed on a request to `github.com`; it is never
- * stored, listed or sent anywhere else.
+ * token. Nango holds the App's credentials and returns an installation token.
+ * The token is read here, in memory, to be placed on a request to GitHub; it
+ * is never stored, listed or sent anywhere else.
+ *
+ * A connection exists only because `hold` was given GitHub's own proof.
  */
 export function createGitHubAppCustody(
-  options: NangoCustodyOptions & Readonly<{ appIntegrationId: string }>,
+  options: Readonly<{
+    serverUrl: string;
+    apiKey: string;
+    appIntegrationId: string;
+  }>,
 ) {
-  const nango = createNangoCustody(options);
   const http = createNangoCustodyHttp(options);
-  const address = (ownerId: string): CustodyAddress => ({
-    ownerId,
-    connectionId: "github-app",
-    credential: { kind: "oauth", provider: options.appIntegrationId },
-  });
-  const run = <A>(effect: Effect.Effect<A, ConnectionsError>) =>
-    Effect.runPromise(effect);
-  const connect = nango.connect;
-  if (connect === undefined) throw new ConnectionsError("unsupported");
-  const find = nango.find;
-  if (find === undefined) throw new ConnectionsError("unsupported");
+  const call = async (
+    path: string,
+    signal: AbortSignal,
+    init: RequestInit & { headers?: Headers },
+  ) => {
+    try {
+      return await http.call(path, signal, init);
+    } catch (cause) {
+      throw new ConnectionsError("unavailable", { cause });
+    }
+  };
+  const decoded = async <A, I>(
+    response: Response,
+    schema: Schema.Codec<A, I>,
+  ): Promise<A> => {
+    try {
+      return Schema.decodeUnknownSync(Schema.fromJsonString(schema))(
+        await response.text(),
+      );
+    } catch (cause) {
+      throw new ConnectionsError("invalid_response", { cause });
+    }
+  };
   return {
-    integrationId: options.appIntegrationId,
-    /** The page that sends the member to GitHub's installation consent. */
-    connect: (ownerId: string, session: { state: string; actor: string }) =>
-      run(
-        connect(address(ownerId), {
-          ...session,
-          integrationId: options.appIntegrationId,
-        }),
-      ),
-    /** The signed completion, and only one for this App integration. */
-    verifyCompletion: async (
-      rawBody: string,
-      signature: string,
-    ): Promise<GitHubAppCompletion> => {
-      const verified = await nango.verifyCompletion(rawBody, signature);
-      if (verified.integrationId !== options.appIntegrationId)
-        throw new ConnectionsError("denied");
-      return {
-        teamId: verified.ownerId,
-        state: verified.state,
-        principalId: verified.principalId,
-        locator: verified.locator,
-      };
-    },
-    /** Ask Nango whether a sign-in finished whose signed completion was lost. */
-    find: (
+    /** Have Nango hold the proven installation under a locator the Team chose. */
+    hold: async (
       ownerId: string,
-      session: { state: string; actor: string },
-    ): Promise<CustodyLookup> =>
-      run(
-        find(address(ownerId), {
-          ...session,
-          integrationId: options.appIntegrationId,
+      locator: string,
+      proof: RepositoryProof,
+      signal: AbortSignal,
+    ): Promise<void> => {
+      if (!isRepositoryProof(proof)) throw new ConnectionsError("denied");
+      const installation = {
+        app_id: String(proof.appId),
+        installation_id: String(proof.installationId),
+      };
+      const response = await call("/connections", signal, {
+        method: "POST",
+        headers: new Headers({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          provider_config_key: options.appIntegrationId,
+          connection_id: locator,
+          credentials: { type: "APP", ...installation },
+          // Nango refreshes from the connection's own configuration.
+          connection_config: installation,
+          tags: { veil_team_id: ownerId },
         }),
-      ),
-    remove: (ownerId: string, locator: string) =>
-      run(nango.remove(address(ownerId), locator)),
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new ConnectionsError("unavailable");
+      }
+      const held = await decoded(response, heldResponse);
+      if (held.connection_id !== locator)
+        throw new ConnectionsError("invalid_response");
+    },
+    remove: async (locator: string, signal: AbortSignal) => {
+      try {
+        return await http.removeConnection(
+          locator,
+          options.appIntegrationId,
+          signal,
+        );
+      } catch (cause) {
+        throw new ConnectionsError("unavailable", { cause });
+      }
+    },
     /**
      * A current installation token. `fresh` asks Nango to refresh it first.
      * A connection Nango no longer holds, or whose App access GitHub ended,
@@ -101,16 +116,11 @@ export function createGitHubAppCustody(
         provider_config_key: options.appIntegrationId,
       });
       if (fresh) query.set("force_refresh", "true");
-      let response: Response;
-      try {
-        response = await http.call(
-          `/connection/${encodeURIComponent(locator)}?${query.toString()}`,
-          signal,
-          {},
-        );
-      } catch (cause) {
-        throw new ConnectionsError("unavailable", { cause });
-      }
+      const response = await call(
+        `/connection/${encodeURIComponent(locator)}?${query.toString()}`,
+        signal,
+        {},
+      );
       if ([400, 401, 403, 404].includes(response.status)) {
         await response.body?.cancel();
         throw new ConnectionsError("reconnect_required");
@@ -119,13 +129,7 @@ export function createGitHubAppCustody(
         await response.body?.cancel();
         throw new ConnectionsError("unavailable");
       }
-      try {
-        return Schema.decodeUnknownSync(Schema.fromJsonString(tokenResponse))(
-          await response.text(),
-        ).credentials.access_token;
-      } catch (cause) {
-        throw new ConnectionsError("invalid_response", { cause });
-      }
+      return (await decoded(response, tokenResponse)).credentials.access_token;
     },
   };
 }

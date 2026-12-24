@@ -1,3 +1,4 @@
+import { hangLimits } from "../../../tooling/repository/scripts/test-limits.mjs";
 /* global process */
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
@@ -15,6 +16,7 @@ const root = dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
   test: {
+    ...hangLimits,
     root,
     include: ["nango-git-route.integration.test.mjs"],
     globalSetup: [join(root, "nango-git-route.setup.mjs")],
@@ -22,7 +24,6 @@ export default defineConfig({
     maxWorkers: 1,
     pool: "forks",
     hookTimeout: 120000,
-    testTimeout: 60000,
     env: {
       NODE_ENV: "test",
       NANGO_QUALIFICATION_SOURCE: source,

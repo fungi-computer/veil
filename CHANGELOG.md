@@ -1,5 +1,22 @@
 # @fungi.computer/veil
 
+## 0.15.0
+
+### Minor Changes
+
+- Changes since 0.14.17:
+
+  - fix(agents): keep the right GitHub connection when two sign-ins finish
+    together
+  - fix(connections)!: let the Hub run every sign-in, and keep Nango as storage
+  - fix(connections): connect a GitHub repository only for someone GitHub says
+    can open it
+
+### Patch Changes
+
+- @fungi.computer/forage@0.8.30
+  - @fungi.computer/mycelium@0.6.36
+
 ## 0.14.17
 
 ### Patch Changes

@@ -1,17 +1,13 @@
-import { createHmac } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { ConnectionsError } from "../src/connections/contract.js";
 import { createGitHubAppCustody } from "../src/github-app.js";
+import { proven } from "./github-person.fixture.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
 const options = {
   serverUrl: "https://nango.example",
   apiKey: "synthetic-host-key",
-  webhookSigningKey: "synthetic-signing-key",
-  staticIntegrationId: "api-key",
-  connectBaseUrl: "https://connect.nango.example/",
-  publicApiUrl: "https://api.nango.example",
   appIntegrationId: "github-app",
 } as const;
 const signal = () => new AbortController().signal;
@@ -64,34 +60,31 @@ it("treats a connection Nango lost as reconnect-required, an outage as unavailab
   expect(await outcome()).toBe("invalid_response");
 });
 
-it("settles only a signed completion for its own integration", async () => {
+it("has Nango hold only an installation GitHub proved, never a number someone wrote down", async () => {
+  const sent: unknown[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: URL, init: RequestInit) => {
+      sent.push(await new Request(url, init).json());
+      return Response.json({ connection_id: "vlc_1" });
+    }),
+  );
   const app = createGitHubAppCustody(options);
-  const completion = (integration: string) =>
-    JSON.stringify({
-      type: "auth",
-      operation: "creation",
-      success: true,
-      connectionId: "conn-1",
-      providerConfigKey: integration,
-      tags: {
-        veil_team_id: "team-1",
-        veil_attempt_id: "team-1.attempt",
-        veil_principal_id: "member-1",
-      },
-      endUser: { endUserId: "member-1", organizationId: "team-1" },
-    });
-  const sign = (body: string) =>
-    createHmac("sha256", options.webhookSigningKey).update(body).digest("hex");
-  const own = completion("github-app");
-  expect(await app.verifyCompletion(own, sign(own))).toEqual({
-    teamId: "team-1",
-    state: "team-1.attempt",
-    principalId: "member-1",
-    locator: "conn-1",
-  });
-  const other = completion("github-rest");
-  await expect(app.verifyCompletion(other, sign(other))).rejects.toMatchObject({
-    code: "denied",
-  });
-  await expect(app.verifyCompletion(own, "0".repeat(64))).rejects.toThrow();
+  const proof = await proven();
+  await app.hold("team-1", "vlc_1", proof, signal());
+  expect(sent).toEqual([
+    {
+      provider_config_key: "github-app",
+      connection_id: "vlc_1",
+      credentials: { type: "APP", app_id: "99", installation_id: "4001" },
+      connection_config: { app_id: "99", installation_id: "4001" },
+      tags: { veil_team_id: "team-1" },
+    },
+  ]);
+  // The same facts without GitHub behind them are refused before Nango hears.
+  const forged = structuredClone(proof);
+  await expect(
+    app.hold("team-1", "vlc_2", forged, signal()),
+  ).rejects.toMatchObject({ code: "denied" });
+  expect(sent).toHaveLength(1);
 });

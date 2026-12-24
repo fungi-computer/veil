@@ -93,7 +93,6 @@ const VEIL_OWNED_BINDINGS: ReadonlySet<string> = new Set([
   "OPENAPI_CREDENTIAL_PREVIOUS_KEYS",
   "NANGO_SERVER_URL",
   "NANGO_API_KEY",
-  "NANGO_WEBHOOK_SIGNING_KEY",
 ]);
 
 const present = (value: string | undefined): string | undefined => {

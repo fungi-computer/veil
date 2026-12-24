@@ -7,6 +7,7 @@ import {
   ConnectionsError,
   type Credential,
   type CustodyAdapter,
+  type CustodyAddress,
   type CustodyObserver,
   type Placement,
 } from "./contract.js";
@@ -139,6 +140,26 @@ async function echoChecked(
     statusText: response.statusText,
     headers,
   });
+}
+
+/**
+ * A custodian beside this host's own sign-ins. The host runs every sign-in, so
+ * its tokens stay sealed here; only a pasted credential is the custodian's.
+ */
+export function createSharedCustody(options: {
+  custodian: CustodyAdapter;
+  sealed: CustodyAdapter;
+}): CustodyAdapter {
+  const { custodian, sealed } = options;
+  const holder = ({ credential }: CustodyAddress) =>
+    credential.kind === "static" ? custodian : sealed;
+  const shared: CustodyAdapter = {
+    put: (address, secret) => holder(address).put(address, secret),
+    inject: (address, locator, request, observer) =>
+      holder(address).inject(address, locator, request, observer),
+    remove: (address, locator) => holder(address).remove(address, locator),
+  };
+  return sealed.open === undefined ? shared : { ...shared, open: sealed.open };
 }
 
 /** Default custody: a thin adapter over the shared credential store. `send` is the checked public transport. */

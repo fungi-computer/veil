@@ -54,7 +54,6 @@ import {
   json,
   registryRow,
   sync,
-  type AttemptRow,
   type ConnectionRow,
 } from "./internal.js";
 import { createOAuthFlow, type OAuthStore } from "./oauth-flow.js";
@@ -147,8 +146,7 @@ export function createConnections(options: ConnectionsOptions) {
   };
   /** The origins a named provider's credential may reach, or nothing when this host does not hold it. */
   const providerOrigins = (provider: string) =>
-    options.oauth?.providers?.[provider]?.apiOrigins ??
-    options.custodyProviders?.[provider]?.apiOrigins;
+    options.oauth?.providers?.[provider]?.apiOrigins;
   const assertProviderOrigin = (
     credential: ConnectionRow["credential"],
     target: string,
@@ -411,20 +409,16 @@ export function createConnections(options: ConnectionsOptions) {
           (wantsSecret === "never" && parsed.secret !== undefined) ||
           (parsed.credential.kind === "oauth" &&
             // An MCP server signs in at itself; a REST connection through a
-            // provider the operator registered, with the operator's client; or
-            // a custodian that runs the authorization (its integration id).
+            // provider the operator registered, with the operator's client.
             (parsed.credential.provider === undefined
               ? parsed.surface.kind !== "mcp" ||
                 (parsed.secret !== undefined &&
                   parsed.credential.clientId === undefined)
               : parsed.secret !== undefined ||
                 parsed.credential.clientId !== undefined ||
-                (options.oauth?.providers?.[parsed.credential.provider] ===
-                undefined
-                  ? options.custody.connect === undefined ||
-                    options.custodyProviders?.[parsed.credential.provider] ===
-                      undefined
-                  : parsed.surface.kind !== "openapi")))
+                options.oauth?.providers?.[parsed.credential.provider] ===
+                  undefined ||
+                parsed.surface.kind !== "openapi"))
         )
           throw new ConnectionsError("invalid_input");
         return parsed;
@@ -472,27 +466,14 @@ export function createConnections(options: ConnectionsOptions) {
           decoded === null
             ? null
             : { table: decoded.operations, digest: decoded.digest };
-        const viaCustodian =
-          draft.credential.provider !== undefined &&
-          options.oauth?.providers?.[draft.credential.provider] === undefined;
-        return yield* viaCustodian
-          ? oauthFlow.beginCustody(
-              actor,
-              draft,
-              draft.credential,
-              endpoint,
-              fingerprint(draft),
-              table,
-              draft.surface.kind === "mcp" ? "mcp" : "openapi",
-            )
-          : oauthFlow.begin(
-              actor,
-              draft,
-              draft.credential,
-              endpoint,
-              fingerprint(draft),
-              table,
-            );
+        return yield* oauthFlow.begin(
+          actor,
+          draft,
+          draft.credential,
+          endpoint,
+          fingerprint(draft),
+          table,
+        );
       }
       const connectionId = options.ids();
       const state = options.ids();
@@ -609,33 +590,6 @@ export function createConnections(options: ConnectionsOptions) {
         bump();
       });
     },
-    claimCustody: (state, principalId) =>
-      transactionSync(() => {
-        authorize(principalId, "manage");
-        if (!state.startsWith(`${ownerId}.`))
-          throw new ConnectionsError("denied");
-        const attempt = rows(
-          attemptRow,
-          "SELECT * FROM veil_connection_attempts WHERE state = ?",
-          state,
-        )[0];
-        // A browser attempt holds a sealed verifier; only a custodian's has none.
-        if (
-          attempt?.status !== "pending" ||
-          attempt.pkceVerifierSealed !== null ||
-          attempt.actor !== principalId
-        )
-          throw new ConnectionsError("denied");
-        if (attempt.expiresAt <= options.clock()) {
-          retireAttempt(attempt, "expired");
-          return { attempt, expired: true };
-        }
-        sql.exec(
-          "UPDATE veil_connection_attempts SET status = 'consumed' WHERE state = ?",
-          state,
-        );
-        return { attempt, expired: false };
-      }),
     claim: (actor, input) =>
       transactionSync(() => {
         authorize(actor, "manage");
@@ -1039,26 +993,24 @@ export function createConnections(options: ConnectionsOptions) {
       if (row.locator === null && row.credential.kind === "static")
         return yield* Effect.fail(new ConnectionsError("denied"));
       if (beforeSend !== undefined) yield* sync(beforeSend);
-      const response =
-        yield* // A custodian that runs the sign-in refreshes the token itself.
-        (
-          row.credential.kind === "oauth" && options.custody.open !== undefined
-            ? oauthFlow.send(row, request)
-            : options.custody.inject(
-                address(row),
-                row.locator ?? "",
-                request,
-                observer,
-              )
-        ).pipe(
-          Effect.tapError((error) =>
-            error.code === "reconnect_required"
-              ? sync(() => {
-                  markReconnect(row.id);
-                })
-              : Effect.void,
-          ),
-        );
+      const response = yield* (
+        row.credential.kind === "oauth"
+          ? oauthFlow.send(row, request)
+          : options.custody.inject(
+              address(row),
+              row.locator ?? "",
+              request,
+              observer,
+            )
+      ).pipe(
+        Effect.tapError((error) =>
+          error.code === "reconnect_required"
+            ? sync(() => {
+                markReconnect(row.id);
+              })
+            : Effect.void,
+        ),
+      );
       const stillCurrent = yield* sync(admit).pipe(Effect.result);
       if (
         stillCurrent._tag === "Failure" ||
@@ -1452,56 +1404,6 @@ export function createConnections(options: ConnectionsOptions) {
       return yield* io(() => decodeTable(row.surface.table));
     });
 
-  /**
-   * A custodian's signed completion can be lost. Ask it directly about each
-   * open sign-in it is running and settle the ones it finished; bounded, and
-   * harmless to repeat because the attempt is single use.
-   */
-  const awaitingCustody = () =>
-    rows(
-      attemptRow,
-      "SELECT * FROM veil_connection_attempts WHERE status = 'pending' AND pkceVerifierSealed IS NULL AND issuer LIKE 'custody:%' AND expiresAt > ? ORDER BY expiresAt LIMIT 16",
-      options.clock(),
-    );
-  const reconcileAttempt = (
-    attempt: AttemptRow,
-    complete: typeof oauthFlow.completeCustody,
-  ) =>
-    Effect.gen(function* () {
-      const find = options.custody.find;
-      if (find === undefined) return null;
-      const row = yield* sync(() => connection(attempt.connectionId));
-      const found = yield* find(address(row), {
-        state: attempt.state,
-        actor: attempt.actor,
-        integrationId: (attempt.issuer ?? "").slice("custody:".length),
-      });
-      if (found.status === "ambiguous")
-        return yield* Effect.fail(new ConnectionsError("conflict"));
-      if (found.status === "unresolved") return null;
-      const done = yield* complete({
-        state: attempt.state,
-        locator: found.locator,
-        principalId: attempt.actor,
-        integrationId: (attempt.issuer ?? "").slice("custody:".length),
-      });
-      return done.connectionId;
-    });
-  /** Recover lost callbacks through the host's same live-authorized completion.
-   * A host whose authorize port is already live can pass completeCustody directly. */
-  const reconcilePending = (complete: typeof oauthFlow.completeCustody) =>
-    Effect.gen(function* () {
-      const settled: string[] = [];
-      for (const attempt of yield* sync(awaitingCustody)) {
-        const outcome = yield* reconcileAttempt(attempt, complete).pipe(
-          Effect.result,
-        );
-        if (outcome._tag === "Success" && outcome.success !== null)
-          settled.push(outcome.success);
-      }
-      return settled;
-    });
-
   // Owner edits load on first use, outside the Worker's eager startup graph.
   const update = (actor: string, input: UpdateInput) =>
     Effect.gen(function* () {
@@ -1582,7 +1484,6 @@ export function createConnections(options: ConnectionsOptions) {
   return {
     begin,
     complete: oauthFlow.complete,
-    completeCustody: oauthFlow.completeCustody,
     grant: grantTo,
     ungrant,
     revoke,
@@ -1599,7 +1500,5 @@ export function createConnections(options: ConnectionsOptions) {
     sweep,
     cleanupPending,
     cleanupRetryPending,
-    reconcilePending,
-    awaitingCustody: () => awaitingCustody().length,
   };
 }

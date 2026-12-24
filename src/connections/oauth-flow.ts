@@ -6,7 +6,6 @@ import {
   ConnectionsError,
   identifier,
   type CompleteInput,
-  type CustodyCompletion,
   type ConnectionDraft,
   type ConnectionsOptions,
   type CustodyAddress,
@@ -44,8 +43,8 @@ export type OAuthStore = Readonly<{
     actor: string;
     connection: ConnectionRow;
     state: string;
-    /** The sealed PKCE verifier; none when the custodian runs the authorization. */
-    attemptLocator: string | null;
+    /** The sealed PKCE verifier. */
+    attemptLocator: string;
     issuer: string;
     requestId: string;
     fingerprint: string;
@@ -60,11 +59,6 @@ export type OAuthStore = Readonly<{
     wanted: CompleteInput;
     expired: boolean;
   };
-  /** Consume a live attempt the custodian runs; expired ones retire. */
-  claimCustody: (
-    state: string,
-    principalId: string,
-  ) => { attempt: AttemptRow; expired: boolean };
   /** The attempt failed: withdraw the pending connection and clean its verifier. */
   fail: (attempt: AttemptRow) => void;
   /** Pending becomes active with its token locator; false when it is no longer pending. */
@@ -189,94 +183,6 @@ export function createOAuthFlow(deps: {
         }),
       ),
     );
-
-  /** The custodian runs the authorization: we hold only the page to send the owner to. */
-  const beginCustody = (
-    actor: string,
-    draft: ConnectionDraft,
-    credential: Extract<ConnectionDraft["credential"], { kind: "oauth" }>,
-    endpoint: string,
-    fingerprint: string,
-    openapi: Readonly<{ table: readonly unknown[]; digest: string }> | null,
-    kind: "mcp" | "openapi",
-  ) =>
-    Effect.gen(function* () {
-      const connect = custody.connect;
-      const integrationId = credential.provider;
-      if (connect === undefined || integrationId === undefined)
-        return yield* Effect.fail(new ConnectionsError("unsupported"));
-      const connectionId = deps.ids();
-      const state = `${ownerId}.${deps.ids()}`;
-      yield* sync(() => decode(identifier, connectionId));
-      const session = yield* connect(
-        { ownerId, connectionId, credential },
-        { state, actor, integrationId },
-      );
-      const stored: ConnectionRow = {
-        toolEffects: {},
-        id: connectionId,
-        name: draft.name,
-        credential,
-        locator: null,
-        state: "pending",
-        authorityVersion: 1,
-        version: 1,
-        surface: {
-          kind,
-          url: endpoint,
-          table: openapi?.table ?? null,
-          digest: openapi?.digest ?? null,
-          label: draft.label ?? draft.name,
-        },
-      };
-      return yield* sync(() => {
-        store.recordPending({
-          actor,
-          connection: stored,
-          state,
-          attemptLocator: null,
-          issuer: `custody:${integrationId}`,
-          requestId: draft.requestId,
-          fingerprint,
-          authorizeUrl: session.connectUrl,
-        });
-        return {
-          connectionId,
-          authorizeUrl: session.connectUrl,
-          attemptId: state,
-        };
-      });
-    });
-
-  /**
-   * The custodian says an authorization finished. The host has already
-   * verified its signature; the state is single use and expiring, and the
-   * connection is not live until this settles it.
-   */
-  const completeCustody = (input: CustodyCompletion) =>
-    Effect.gen(function* () {
-      const claimed = yield* sync(() =>
-        store.claimCustody(input.state, input.principalId),
-      );
-      if (claimed.expired)
-        return yield* Effect.fail(new ConnectionsError("denied"));
-      if (claimed.attempt.issuer !== `custody:${input.integrationId}`)
-        return yield* Effect.fail(new ConnectionsError("denied"));
-      const row = yield* sync(() =>
-        store.connection(claimed.attempt.connectionId),
-      );
-      const activated = yield* sync(() =>
-        store.activate(row, claimed.attempt, input.locator),
-      );
-      if (!activated) {
-        yield* sync(() => {
-          store.discard(row.id, input.locator, row.credential);
-        });
-        return yield* Effect.fail(new ConnectionsError("revoked"));
-      }
-      yield* deps.sweep();
-      return { connectionId: row.id };
-    });
 
   const begin = (
     actor: string,
@@ -511,5 +417,5 @@ export function createOAuthFlow(deps: {
       return yield* Effect.fail(new ConnectionsError("reconnect_required"));
     });
 
-  return { begin, beginCustody, complete, completeCustody, send };
+  return { begin, complete, send };
 }

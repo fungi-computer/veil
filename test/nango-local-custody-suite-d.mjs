@@ -287,10 +287,7 @@ async function proveConnectionsCustody(
   const custody = createNangoCustody({
     serverUrl,
     apiKey: devKey,
-    webhookSigningKey: "unused-local-signing-key",
     staticIntegrationId: integrationKey,
-    connectBaseUrl: serverUrl,
-    publicApiUrl: serverUrl,
   });
   const address = {
     ownerId: `team-${run}`,

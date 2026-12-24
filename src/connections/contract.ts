@@ -316,46 +316,7 @@ export type CustodyAdapter = Readonly<{
     address: CustodyAddress,
     locator: string,
   ) => Effect.Effect<string, ConnectionsError>;
-  /**
-   * A custodian that runs the authorization itself (Nango's Connect) returns
-   * the page to send the owner to; it settles through a signed completion
-   * (`complete`) carrying the `state` given here, not through our callback.
-   */
-  /**
-   * Ask a custodian that ran an authorization whether it finished, when its
-   * signed completion never arrived. Only an exact match of the attempt's
-   * state, actor and integration counts; two matches are ambiguous.
-   */
-  find?: (
-    address: CustodyAddress,
-    attempt: Readonly<{ state: string; actor: string; integrationId: string }>,
-  ) => Effect.Effect<CustodyLookup, ConnectionsError>;
-  connect?: (
-    address: CustodyAddress,
-    attempt: Readonly<{ state: string; actor: string; integrationId: string }>,
-  ) => Effect.Effect<
-    Readonly<{ connectUrl: string; expiresAt: number }>,
-    ConnectionsError
-  >;
 }>;
-export type CustodyLookup =
-  | Readonly<{ status: "unresolved" }>
-  | Readonly<{ status: "ambiguous" }>
-  | Readonly<{ status: "found"; locator: string }>;
-/**
- * What a custodian proves after it ran an authorization: the attempt's state
- * and where it keeps the credential. The host verifies the custodian's
- * signature before it builds one.
- */
-export type CustodyCompletion = Readonly<{
-  state: string;
-  locator: string;
-  /** Who the custodian says signed in; it must be who began the attempt. */
-  principalId: string;
-  /** The integration the custodian ran it through; it must be the one the attempt began with. */
-  integrationId: string;
-}>;
-
 export type SqlValue = string | number | null;
 /** The owner's SQLite in Cloudflare `ctx.storage` shape. */
 export type SqlStore = Readonly<{
@@ -384,13 +345,6 @@ export type StaticOAuthProvider = Readonly<{
   /** The https origins this provider's API serves; its token goes nowhere else. */
   apiOrigins: readonly string[];
 }>;
-
-/**
- * An integration a custodian runs the sign-in for, as the operator declared
- * it: the https origins its credential may reach. The custodian attaches the
- * credential to whatever origin it is handed, so the core pins it here.
- */
-export type CustodyProvider = Readonly<{ apiOrigins: readonly string[] }>;
 
 export type ConnectionsOptions = Readonly<{
   ownerId: string;
@@ -431,11 +385,6 @@ export type ConnectionsOptions = Readonly<{
         providers?: Readonly<Record<string, StaticOAuthProvider>>;
       }>
     | undefined;
-  /**
-   * Integrations the custodian signs in through, by id. An OAuth provider id
-   * that is neither here nor in `oauth.providers` is refused.
-   */
-  custodyProviders?: Readonly<Record<string, CustodyProvider>> | undefined;
   clock: () => number;
   ids: () => string;
 }>;

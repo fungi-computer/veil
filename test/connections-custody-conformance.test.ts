@@ -1,14 +1,10 @@
-import { createHmac } from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
-import { normalizeOpenApi } from "@fungi.computer/forage/openapi";
-import { fromNodeSqlite } from "@fungi.computer/watchdog/node-sqlite";
 import * as Effect from "effect/Effect";
 import { z } from "zod";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  ConnectionsError,
-  createConnections,
   createSealedCustody,
+  createSharedCustody,
+  type ConnectionsError,
   type CustodyAdapter,
   type CustodyAddress,
 } from "../src/connections/index.js";
@@ -35,13 +31,10 @@ type Subject = Readonly<{
 const nangoOptions = {
   serverUrl: "https://nango.example",
   apiKey: "synthetic-host-key",
-  webhookSigningKey: "synthetic-signing-key",
   staticIntegrationId: "api-key",
-  connectBaseUrl: "https://connect.nango.example/",
-  publicApiUrl: "https://api.nango.example",
 } as const;
 
-/** A disposable Nango: connection import and delete, Connect sessions and the proxy. */
+/** A disposable Nango: connection import and delete, and the proxy. */
 function fakeNango(seen: Seen[]) {
   const held = new Map<string, { integration: string; credential: string }>();
   const json = (body: Json, status = 200) =>
@@ -49,7 +42,6 @@ function fakeNango(seen: Seen[]) {
       status,
       headers: { "content-type": "application/json" },
     });
-  const proxied: Headers[] = [];
   const fetch = async (input: string | URL | Request, init?: RequestInit) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
@@ -71,15 +63,6 @@ function fakeNango(seen: Seen[]) {
       });
       return json({ connection_id: body.connection_id });
     }
-    if (request.method === "POST" && url.pathname === "/connect/sessions")
-      return json({
-        data: {
-          token: "session-1",
-          connect_link:
-            "https://connect.nango.example/?session_token=session-1",
-          expires_at: new Date(2_000_000).toISOString(),
-        },
-      });
     if (
       request.method === "DELETE" &&
       url.pathname.startsWith("/connections/")
@@ -90,7 +73,6 @@ function fakeNango(seen: Seen[]) {
         : json({ error: { code: "unknown_connection" } }, 400);
     }
     if (url.pathname.startsWith("/proxy/")) {
-      proxied.push(request.headers);
       const found = held.get(request.headers.get("connection-id") ?? "");
       if (found === undefined)
         return json(
@@ -113,7 +95,7 @@ function fakeNango(seen: Seen[]) {
     }
     return json({ error: "no route" }, 404);
   };
-  return { fetch, held, proxied };
+  return { fetch };
 }
 
 const sealed: Subject = {
@@ -235,297 +217,54 @@ describe.each([sealed, nango])("custody conformance: $name", (subject) => {
   });
 });
 
-const spec = JSON.stringify({
-  openapi: "3.0.0",
-  info: { title: "pets", version: "1" },
-  servers: [{ url: "https://api.example.com/v1" }],
-  paths: {
-    "/pets": {
-      get: {
-        operationId: "listPets",
-        responses: {
-          "200": {
-            description: "ok",
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  properties: { ok: { type: "boolean" } },
-                  required: ["ok"],
-                  additionalProperties: false,
-                },
-              },
-            },
-          },
-        },
-      },
-    },
-  },
-});
-const signed = (body: string, key: string = nangoOptions.webhookSigningKey) =>
-  createHmac("sha256", key).update(body).digest("hex");
-const completion = (state: string, over: Record<string, Json> = {}) =>
-  JSON.stringify({
-    type: "auth",
-    operation: "creation",
-    success: true,
-    connectionId: "nango-conn-9",
-    providerConfigKey: "gh",
-    tags: {
-      veil_team_id: "owner-1",
-      veil_attempt_id: state,
-      veil_principal_id: "owner",
-    },
-    endUser: { endUserId: "owner", organizationId: "owner-1" },
-    ...over,
-  });
-
-describe("an authorization Nango runs", () => {
-  const pinned = { gh: { apiOrigins: ["https://api.example.com"] } } as const;
-  async function connected(
-    custodyProviders: Readonly<
-      Record<string, { apiOrigins: readonly string[] }>
-    > = pinned,
-  ) {
-    const seen: Seen[] = [];
-    const remote = fakeNango(seen);
-    vi.stubGlobal("fetch", remote.fetch);
-    remote.held.set("nango-conn-9", {
-      integration: "gh",
-      credential: "oauth-token",
-    });
+it.each([
+  { kind: "oauth", provider: "gh" },
+  { kind: "oauth" },
+  { kind: "none" },
+] satisfies CustodyAddress["credential"][])(
+  "Nango holds only pasted credentials: %j is refused before Nango is asked",
+  async (credential) => {
+    const asked = vi.fn();
+    vi.stubGlobal("fetch", asked);
     const custody = createNangoCustody(nangoOptions);
-    const database = new DatabaseSync(":memory:");
-    let counter = 0;
-    let managerAllowed = true;
-    let now = 1_000_000;
-    const options = {
-      ownerId: "owner-1",
-      store: fromNodeSqlite(database),
-      custody,
-      authorize: (actor: string) => actor === "owner" && managerAllowed,
-      clock: () => now,
-      ids: () => `id${String((counter += 1))}`,
-    };
-    const connections = createConnections({ ...options, custodyProviders });
-    /** The same owner's store, served under another host declaration. */
-    const reopened = (
-      next: Readonly<Record<string, { apiOrigins: readonly string[] }>>,
-    ) => createConnections({ ...options, custodyProviders: next });
-    const started = await run(
-      connections.begin("owner", {
-        requestId: "r1",
-        name: "pets",
-        surface: {
-          kind: "openapi",
-          baseUrl: "https://api.example.com/v1",
-          table: (await normalizeOpenApi(spec)).operations.filter(
-            (operation) => operation.status === "supported",
-          ),
-        },
-        credential: { kind: "oauth", provider: "gh" },
-      }),
-    );
-    const state = `owner-1.id2`;
-    return {
-      seen,
-      remote,
-      custody,
-      connections,
-      reopened,
-      started,
-      state,
-      revokeManager: () => {
-        managerAllowed = false;
-      },
-      expire: () => {
-        now = 3_000_000;
-      },
-    };
-  }
-
-  it("sends the owner to Connect, then activates only on a signed completion for that attempt", async () => {
-    const h = await connected();
-    expect(h.started.authorizeUrl).toContain("session_token=session-1");
-    expect((await run(h.connections.list("owner")))[0]?.state).toBe("pending");
-
-    const body = completion(h.state);
-    // A wrong signature, a wrong integration and a foreign state are all refused.
-    await expect(
-      h.custody.verifyCompletion(body, signed(body, "other-key")),
-    ).rejects.toBeInstanceOf(ConnectionsError);
-    const verified = await h.custody.verifyCompletion(body, signed(body));
-    expect(verified).toEqual({
-      ownerId: "owner-1",
-      state: h.state,
-      locator: "nango-conn-9",
-      principalId: "owner",
-      integrationId: "gh",
-    });
+    const other = { ...address, credential };
+    expect(await code(custody.put(other, secret))).toBe("unsupported");
     expect(
       await code(
-        h.connections.completeCustody({
-          ...verified,
-          integrationId: "other",
-        }),
+        custody.inject(other, "held", new Request("https://api.example.com/")),
       ),
-    ).toBe("denied");
-  });
+    ).toBe("unsupported");
+    expect(asked).not.toHaveBeenCalled();
+  },
+);
 
-  it("rejects altered callback bytes even when the original signature was valid", async () => {
-    const h = await connected();
-    const body = completion(h.state);
-    const altered = completion(h.state, { connectionId: "foreign-locator" });
-    await expect(
-      h.custody.verifyCompletion(altered, signed(body)),
-    ).rejects.toMatchObject({ code: "denied" });
-    expect((await run(h.connections.list("owner")))[0]?.state).toBe("pending");
-    expect(h.seen).toEqual([]);
-  });
-
-  it.each([
-    { endUser: { endUserId: "foreign-user", organizationId: "owner-1" } },
-    { endUser: { endUserId: "owner", organizationId: "foreign-team" } },
-    { success: false },
-  ])(
-    "rejects a signed completion with inconsistent identity or failed authorization: %j",
-    async (over) => {
-      const h = await connected();
-      const body = completion(h.state, over);
-      await expect(
-        h.custody.verifyCompletion(body, signed(body)),
-      ).rejects.toMatchObject({ code: "denied" });
-      expect((await run(h.connections.list("owner")))[0]?.state).toBe(
-        "pending",
-      );
-      expect(h.seen).toEqual([]);
-    },
-  );
-
-  it("denies foreign state and principal without consuming the legitimate attempt", async () => {
-    const h = await connected();
-    const body = completion(h.state);
-    const verified = await h.custody.verifyCompletion(body, signed(body));
-    for (const over of [
-      { state: "foreign-team.id2" },
-      { principalId: "foreign-user" },
-    ]) {
-      expect(
-        await code(h.connections.completeCustody({ ...verified, ...over })),
-      ).toBe("denied");
-      expect((await run(h.connections.list("owner")))[0]?.state).toBe(
-        "pending",
-      );
-    }
-    expect(await code(h.connections.completeCustody(verified))).toBe("ok");
-    expect(h.seen).toEqual([]);
-  });
-
-  it("denies an expired signed completion before activating the Connection", async () => {
-    const h = await connected();
-    const body = completion(h.state);
-    const verified = await h.custody.verifyCompletion(body, signed(body));
-    h.expire();
-    expect(await code(h.connections.completeCustody(verified))).toBe("denied");
-    expect((await run(h.connections.list("owner")))[0]?.state).not.toBe(
-      "active",
+it.each([
+  ["static", "custodian"],
+  ["oauth", "sealed"],
+  ["none", "sealed"],
+] as const)(
+  "beside a custodian, a %s credential is held by the %s store",
+  async (kind, holder) => {
+    const held = (name: string): CustodyAdapter => ({
+      put: () => Effect.succeed(name),
+      inject: () => Effect.succeed(new Response(name)),
+      remove: () => Effect.succeed("deleted"),
+    });
+    const shared = createSharedCustody({
+      custodian: held("custodian"),
+      sealed: held("sealed"),
+    });
+    const at: CustodyAddress = {
+      ...address,
+      credential: kind === "static" ? { kind, placement: "bearer" } : { kind },
+    };
+    expect(await run(shared.put(at, secret))).toBe(holder);
+    const sent = await run(
+      shared.inject(at, "held", new Request("https://api.example.com/")),
     );
-    expect(h.seen).toEqual([]);
-  });
-
-  it("rechecks management authority when a signed custody completion arrives", async () => {
-    const h = await connected();
-    const body = completion(h.state);
-    const verified = await h.custody.verifyCompletion(body, signed(body));
-    h.revokeManager();
-    expect(await code(h.connections.completeCustody(verified))).toBe("denied");
-    expect(h.seen).toEqual([]);
-  });
-
-  it("serves the granted Agent through the proxy once settled, and the state is single use", async () => {
-    const h = await connected();
-    const verified = await h.custody.verifyCompletion(
-      completion(h.state),
-      signed(completion(h.state)),
-    );
-    await run(h.connections.completeCustody(verified));
-    expect(await code(h.connections.completeCustody(verified))).toBe("denied");
-    const { grantVersion } = await run(
-      h.connections.grant("owner", {
-        target: { kind: "connection", id: h.started.connectionId },
-        subject: { kind: "agent", id: "agent-a" },
-        capability: "connector.call",
-        tools: "all",
-      }),
-    );
-    const result = await run(
-      h.connections.call(
-        { kind: "agent", id: "agent-a" },
-        { connectionId: h.started.connectionId, grantVersion },
-        { operation: "listPets", input: {} },
-      ),
-    );
-    expect(result).toEqual({ ok: true });
-    expect(h.seen).toEqual([
-      {
-        url: "https://api.example.com/v1/pets",
-        authorization: "Bearer oauth-token",
-      },
-    ]);
-    expect(h.remote.proxied[0]?.get("provider-config-key")).toBe("gh");
-  });
-
-  it("pins each integration's credential to the origins the operator declared", async () => {
-    const h = await connected();
-    const table = (await normalizeOpenApi(spec)).operations.filter(
-      (operation) => operation.status === "supported",
-    );
-    // Another origin, or an integration this host does not declare, never begins.
-    for (const [requestId, baseUrl, provider] of [
-      ["r2", "https://evil.example/v1", "gh"],
-      ["r3", "https://api.example.com/v1", "undeclared"],
-    ] as const)
-      expect(
-        await code(
-          h.connections.begin("owner", {
-            requestId,
-            name: `pets${requestId}`,
-            surface: { kind: "openapi", baseUrl, table },
-            credential: { kind: "oauth", provider },
-          }),
-        ),
-      ).toBe("invalid_input");
-    const verified = await h.custody.verifyCompletion(
-      completion(h.state),
-      signed(completion(h.state)),
-    );
-    await run(h.connections.completeCustody(verified));
-    const { grantVersion } = await run(
-      h.connections.grant("owner", {
-        target: { kind: "connection", id: h.started.connectionId },
-        subject: { kind: "agent", id: "agent-a" },
-        capability: "connector.call",
-        tools: "all",
-      }),
-    );
-    const call = (connections: typeof h.connections) =>
-      code(
-        connections.call(
-          { kind: "agent", id: "agent-a" },
-          { connectionId: h.started.connectionId, grantVersion },
-          { operation: "listPets", input: {} },
-        ),
-      );
-    // The pin is read again at send: a narrowed or withdrawn declaration
-    // stops the credential before the custodian is asked to attach it.
-    expect(
-      await call(h.reopened({ gh: { apiOrigins: ["https://other.example"] } })),
-    ).toBe("denied");
-    expect(await call(h.reopened({}))).toBe("reconnect_required");
-    expect(h.remote.proxied).toEqual([]);
-    expect(await call(h.connections)).toBe("ok");
-  });
-});
+    expect(await sent.text()).toBe(holder);
+  },
+);
 
 it.each([500, 502, 503, 504])(
   "keeps a proxy %s from being attributed to the connected service",
