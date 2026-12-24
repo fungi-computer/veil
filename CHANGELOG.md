@@ -1,5 +1,19 @@
 # @fungi.computer/veil
 
+## 0.15.2
+
+### Patch Changes
+
+- Changes since 0.15.1:
+
+  - fix(holdings): alert and retry hourly when the sanctions list does not load
+  - fix(holdings): name ourselves when loading the sanctions list
+
+- Updated dependencies
+- Updated dependencies
+  - @fungi.computer/forage@0.9.0
+  - @fungi.computer/mycelium@0.6.38
+
 ## 0.15.1
 
 ### Patch Changes

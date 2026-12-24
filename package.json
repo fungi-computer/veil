@@ -1,6 +1,6 @@
 {
   "name": "@fungi.computer/veil",
-  "version": "0.15.1",
+  "version": "0.15.2",
   "author": "Levi <levi@technomancy.dev>",
   "description": "Team-authorized credential custody and provider access",
   "type": "module",
@@ -115,8 +115,8 @@
   },
   "dependencies": {
     "@fungi.computer/cairn": "0.1.2",
-    "@fungi.computer/forage": "0.8.30",
-    "@fungi.computer/mycelium": "0.6.37",
+    "@fungi.computer/forage": "0.9.0",
+    "@fungi.computer/mycelium": "0.6.38",
     "@modelcontextprotocol/client": "2.0.0",
     "effect": "4.0.2",
     "http-parser-js": "0.5.10",
@@ -125,7 +125,7 @@
     "zod": "4.4.3"
   },
   "devDependencies": {
-    "@fungi.computer/watchdog": "0.4.4",
+    "@fungi.computer/watchdog": "0.4.5",
     "@modelcontextprotocol/server": "2.0.0",
     "@types/node": "24.13.3",
     "smol-toml": "1.8.0",

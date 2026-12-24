@@ -61,7 +61,11 @@ it("follows exactly one pinned OFAC 302 GET without forwarding headers or creden
   for (const request of seen) {
     expect(request.method).toBe("GET");
     expect(request.redirect).toBe("manual");
-    expect([...request.headers]).toEqual([["accept", "application/xml"]]);
+    // Without a client name the Treasury's server refuses with 403.
+    expect([...request.headers]).toEqual([
+      ["accept", "application/xml"],
+      ["user-agent", "sanctions-list-client/1.0"],
+    ]);
     expect(request.body).toBeNull();
   }
   controller.abort(new Error("original deadline"));

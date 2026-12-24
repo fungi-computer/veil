@@ -292,7 +292,10 @@ it("downloads only the official SDN XML export, without credentials or caller he
   expect([...response.headers]).toEqual([["content-type", "application/xml"]]);
   expect(seen[0]?.url).toBe(OFAC);
   expect(seen.map((sent) => [...sent.headers])).toEqual([
-    [["accept", "application/xml"]],
+    [
+      ["accept", "application/xml"],
+      ["user-agent", "sanctions-list-client/1.0"],
+    ],
   ]);
 });
 

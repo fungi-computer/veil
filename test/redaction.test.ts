@@ -1,3 +1,4 @@
+import { hangLimitMs } from "../../../tooling/repository/scripts/test-limits.mjs";
 import { Buffer } from "node:buffer";
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -471,7 +472,7 @@ it("rejects an unsupported upstream RE2 rule at generation and names its id", ()
   const result = spawnSync(process.execPath, [build.pathname, "--check"], {
     encoding: "utf8",
     input: `${source}\n[[rules]]\nid = "unsupported-rule-canary"\ndescription = "Invalid RE2"\nregex = '(?=secret)'\n`,
-    timeout: 10000,
+    timeout: hangLimitMs,
   });
   expect(result.error).toBeUndefined();
   expect(result.status).not.toBe(0);

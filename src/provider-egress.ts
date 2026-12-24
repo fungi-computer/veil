@@ -49,6 +49,11 @@ const GATEWAY_ORIGIN = "https://gateway.ai.cloudflare.com";
 const CLOUDFLARE_API_ORIGIN = "https://api.cloudflare.com";
 const OFAC_SDN =
   "https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/SDN.XML";
+/** The Treasury's server answers 403 to a request that names no client. */
+const OFAC_HEADERS = {
+  accept: "application/xml",
+  "user-agent": "sanctions-list-client/1.0",
+};
 const OFAC_DOWNLOAD_ORIGIN =
   "https://wc2h-sls-prod-public-published.s3.us-gov-west-1.amazonaws.com";
 
@@ -307,7 +312,7 @@ async function fetchFixed(
     const init: RequestInit = {
       method: request.method,
       headers: screening
-        ? { accept: "application/xml" }
+        ? OFAC_HEADERS
         : {
             accept: "application/json",
             "content-type": "application/json",
@@ -342,7 +347,7 @@ async function fetchFixed(
       response = await transport(
         new Request(download, {
           method: "GET",
-          headers: { accept: "application/xml" },
+          headers: OFAC_HEADERS,
           signal: request.signal,
           redirect: "manual",
         }),

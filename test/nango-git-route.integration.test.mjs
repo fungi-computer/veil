@@ -1,4 +1,5 @@
 /* global fetch, process */
+import { hangLimitMs } from "../../../tooling/repository/scripts/test-limits.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -133,7 +134,7 @@ test("native Git clones through the authenticated Nango proxy route", async () =
     const checkout = join(cloneRoot, "checkout");
     await exec("git", ["clone", url, checkout], {
       env: gitEnv,
-      timeout: 30000,
+      timeout: hangLimitMs,
     });
     const { stdout: revision } = await exec("git", ["rev-parse", "HEAD"], {
       cwd: checkout,
