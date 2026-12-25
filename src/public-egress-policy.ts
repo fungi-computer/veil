@@ -1,6 +1,6 @@
 import ipaddr from "ipaddr.js";
 import { VeilError } from "./index.js";
-import { canonicalAddress } from "./model-key-network.js";
+import { canonicalAddress, embeddedIpv4 } from "./model-key-network.js";
 
 /** Host-owned policy, never populated from a Connector or OpenAPI document. */
 export type PublicEgressPolicy = Readonly<{
@@ -78,7 +78,7 @@ export function validatePublicEgressPolicyEntries(
   return true;
 }
 
-/** The maintained IP parser owns CIDR matching, including mapped IPv4. */
+/** The maintained IP parser owns CIDR matching; an IPv4 target inside an IPv6 form is matched as well. */
 export function createPublicEgressPolicy(
   configuration: PublicEgressPolicy = {},
 ) {
@@ -98,15 +98,17 @@ export function createPublicEgressPolicy(
     );
     function address(value: string) {
       const canonical = canonicalAddress(value);
-      if (
-        canonical !== null &&
-        ipaddr.subnetMatch(
-          ipaddr.process(canonical),
-          { denied: ranges },
-          "allowed",
-        ) === "denied"
-      )
-        throw new VeilError("denied");
+      if (canonical === null) return;
+      for (const target of [canonical, embeddedIpv4(canonical)])
+        if (
+          target !== null &&
+          ipaddr.subnetMatch(
+            ipaddr.parse(target),
+            { denied: ranges },
+            "allowed",
+          ) === "denied"
+        )
+          throw new VeilError("denied");
     }
     return {
       destination(url: URL) {

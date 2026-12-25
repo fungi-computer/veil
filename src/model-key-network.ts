@@ -84,27 +84,32 @@ function ipv6Groups(value: string): readonly number[] | null {
   ];
 }
 
+/**
+ * The IPv4 target an IPv6 form carries: IPv4-mapped ::ffff:a.b.c.d, NAT64
+ * 64:ff9b::a.b.c.d and 6to4 2002:AABB:CCDD::. A network that translates these
+ * delivers to that IPv4 host, so every address rule applies to it as well.
+ */
+function embeddedIpv4Octets(
+  groups: readonly number[],
+): readonly number[] | null {
+  const [g0 = 0, g1 = 0, g2 = 0, , , g5 = 0, g6 = 0, g7 = 0] = groups;
+  const zero = (from: number, to: number) =>
+    groups.slice(from, to).every((group) => group === 0);
+  if (
+    (zero(0, 5) && g5 === 0xffff) ||
+    (g0 === 0x64 && g1 === 0xff9b && zero(2, 6))
+  )
+    return [g6 >> 8, g6 & 255, g7 >> 8, g7 & 255];
+  return g0 === 0x2002 ? [g1 >> 8, g1 & 255, g2 >> 8, g2 & 255] : null;
+}
+
 function publicIpv6(groups: readonly number[]): boolean {
-  const [g0 = 0, g1 = 0, g2 = 0, g3 = 0, g4 = 0, g5 = 0, g6 = 0, g7 = 0] =
-    groups;
-  const embedded = [g6 >> 8, g6 & 255, g7 >> 8, g7 & 255];
+  const [g0 = 0, g1 = 0, g2 = 0, g3 = 0, g4 = 0, g5 = 0] = groups;
   // ::/96 holds the unspecified address, loopback and deprecated IPv4-compatible
   // addresses; none is public unicast.
   if (groups.slice(0, 6).every((group) => group === 0)) return false;
-  // IPv4-mapped ::ffff:a.b.c.d and NAT64 64:ff9b::a.b.c.d carry an IPv4 target.
-  if (groups.slice(0, 5).every((group) => group === 0) && g5 === 0xffff)
-    return publicIpv4(embedded);
-  if (
-    g0 === 0x64 &&
-    g1 === 0xff9b &&
-    g2 === 0 &&
-    g3 === 0 &&
-    g4 === 0 &&
-    g5 === 0
-  )
-    return publicIpv4(embedded);
-  // 6to4 2002:AABB:CCDD:: embeds an IPv4 target in its second and third groups.
-  if (g0 === 0x2002) return publicIpv4([g1 >> 8, g1 & 255, g2 >> 8, g2 & 255]);
+  const embedded = embeddedIpv4Octets(groups);
+  if (embedded !== null) return publicIpv4(embedded);
   return !(
     // Local-use NAT64 64:ff9b:1::/48 and Teredo 2001::/32 hide an IPv4 target.
     (g0 === 0x64 && g1 === 0xff9b) ||
@@ -162,6 +167,14 @@ export function canonicalAddress(address: string): string | null {
   if (v4 !== null) return v4.join(".");
   const v6 = ipv6Groups(bare);
   return v6 === null ? null : v6.map((group) => group.toString(16)).join(":");
+}
+
+/** The IPv4 address an IPv6 literal carries, or null when it carries none. */
+export function embeddedIpv4(address: string): string | null {
+  const groups = ipv6Groups(address.replace(/^\[|\]$/gu, ""));
+  return groups === null
+    ? null
+    : (embeddedIpv4Octets(groups)?.join(".") ?? null);
 }
 
 /**

@@ -1,5 +1,18 @@
 # @fungi.computer/veil
 
+## 0.15.3
+
+### Patch Changes
+
+- Changes since 0.15.2:
+
+  - fix(veil): match a wrapped address against our own servers
+  - fix(deps): update undici, the MCP server, Wrangler, semver and smol-toml
+
+- Updated dependencies
+  - @fungi.computer/mycelium@0.6.39
+  - @fungi.computer/forage@0.9.1
+
 ## 0.15.2
 
 ### Patch Changes

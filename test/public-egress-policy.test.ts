@@ -45,4 +45,33 @@ describe("canonical public egress entries", () => {
       expect(() => createPublicEgressPolicy(configuration)).toThrow();
     },
   );
+  it.each([
+    "::ffff:65.21.8.248",
+    "64:ff9b::65.21.8.248",
+    "64:ff9b::4115:8f8",
+    "2002:4115:8f8::",
+    "2002:4115:8f8:1:2:3:4:5",
+  ])("refuses a denied IPv4 host carried inside %s", (address) => {
+    const policy = createPublicEgressPolicy({
+      deniedCidrs: ["65.21.8.248/32"],
+    });
+    expect(() => {
+      policy.addresses([address]);
+    }).toThrow();
+    expect(() => {
+      policy.destination(new URL(`https://[${address}]/`));
+    }).toThrow();
+  });
+  it.each(["64:ff9b::65.21.8.249", "2002:4115:8f9::", "2606:4700::1111"])(
+    "still admits %s, which carries no denied host",
+    (address) => {
+      const policy = createPublicEgressPolicy({
+        deniedCidrs: ["65.21.8.248/32"],
+      });
+      expect(() => {
+        policy.addresses([address]);
+        policy.destination(new URL(`https://[${address}]/`));
+      }).not.toThrow();
+    },
+  );
 });
