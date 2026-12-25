@@ -5,6 +5,8 @@ import type { PublicEgressPolicy } from "../public-egress-policy.js";
 export type ConnectionsRefusal =
   | "invalid_input"
   | "denied"
+  /** Whoever gave this grant may no longer give it; someone else has to. */
+  | "grantor_lost_authority"
   | "revoked"
   | "conflict"
   | "unsupported"
@@ -355,7 +357,8 @@ export type ConnectionsOptions = Readonly<{
   /**
    * Asked right before every send, with the grantor who stands behind the
    * grant. The host keeps its own live recheck here (membership, write
-   * rights); the core never learns what the host's policy is.
+   * rights); the core never learns what the host's policy is. It answers
+   * false, or throws a {@link ConnectionsError} to name another refusal.
    */
   check?: (
     grantor: string,

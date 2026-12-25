@@ -269,6 +269,8 @@ export function modelKeyValidationRequest(
     baseUrl: string;
   }>,
   signal: AbortSignal,
+  /** Ask for all models the key may use, where the cheap read names only one. */
+  everyModel = false,
 ): Request {
   const headers = new Headers({ accept: "application/json" });
   if (access.provider === "anthropic")
@@ -277,7 +279,10 @@ export function modelKeyValidationRequest(
     access.provider === "openai-compatible"
       ? "/models"
       : catalogModelKeyProviders[access.provider].probe;
-  return new Request(`${access.baseUrl}${probe}`, {
+  const path = everyModel
+    ? probe.replace(/(limit|pageSize)=1$/u, "$1=1000")
+    : probe;
+  return new Request(`${access.baseUrl}${path}`, {
     method: "GET",
     headers,
     signal,
@@ -291,4 +296,29 @@ export function modelKeyValidationResult(
   if (status >= 200 && status < 300) return "valid";
   if (status === 401 || status === 403) return "rejected";
   return "unavailable";
+}
+
+/**
+ * Why a provider did not accept a new key, in words for the person who typed
+ * it. `status` is the provider's own answer; null when it never answered.
+ * Nothing the provider wrote is repeated: some echo part of the key.
+ */
+export function modelKeyRefusalSentence(
+  /** What the person calls the provider. */
+  name: string,
+  status: number | null,
+): string {
+  if (status === null) return `${name} couldn't be reached. Try again.`;
+  const code = `(${String(status)})`;
+  if (status === 401)
+    return `${name} rejected this key ${code}. Check that you copied all of it and that it still works there.`;
+  if (status === 403)
+    return `${name} says this key has no access ${code}. Check what the key may do and that your account can use the API.`;
+  if (status === 402)
+    return `${name} says your account there needs payment ${code}.`;
+  if (status === 429)
+    return `${name} is turning requests away for this key ${code}. Check your limits there, or try again in a moment.`;
+  if (status >= 500)
+    return `${name} had an error of its own ${code}. Try again in a moment.`;
+  return `${name} didn't answer the check as expected ${code}.`;
 }

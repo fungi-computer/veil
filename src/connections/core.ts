@@ -726,7 +726,12 @@ export function createConnections(options: ConnectionsOptions) {
         // Creation retries may reuse a live grant, never restore an ungrant.
         if (mode === "initial" && existing?.active === 0)
           throw new ConnectionsError("denied");
-        if (existing?.active === 1 && JSON.stringify(existing.tools) === tools)
+        // Another member granting the same access takes over as its grantor.
+        if (
+          existing?.active === 1 &&
+          existing.grantor === actor &&
+          JSON.stringify(existing.tools) === tools
+        )
           return { grantVersion: existing.version };
         const next = (existing?.version ?? 0) + 1;
         sql.exec(
@@ -1118,8 +1123,8 @@ export function createConnections(options: ConnectionsOptions) {
           (row, tools) => {
             phase = "destination";
             const { kind, url } = row.surface;
-            return kind === "openapi" && tools !== "all"
-              ? // Effect and name grants are enforced per operation, by `call`.
+            return kind === "openapi"
+              ? // Its operations, schemas and effects are enforced by `call` alone.
                 Effect.fail(new ConnectionsError("denied"))
               : io(async () => {
                   let request: Request;

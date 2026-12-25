@@ -1,3 +1,4 @@
+import { answerWithin, NoAnswerError } from "@fungi.computer/cairn/deadline";
 import * as Schema from "effect/Schema";
 import {
   ConnectionsError,
@@ -14,6 +15,8 @@ const GITHUB_API = "https://api.github.com";
 /** GitHub's own OAuth metadata names this issuer and returns it as `iss`. */
 const GITHUB_ISSUER = "https://github.com/login/oauth";
 const PAGE_SIZE = 100;
+/** How long one question to GitHub may take. */
+const githubLimitMs = 20_000;
 /** 10,000 repositories in one installation; past that the answer is unknown, not no. */
 const PAGE_LIMIT = 100;
 
@@ -93,16 +96,20 @@ async function read<A, I>(
 ): Promise<A> {
   let response: Response;
   try {
-    response = await fetch(new URL(path, GITHUB_API), {
-      headers: {
-        Accept: "application/vnd.github+json",
-        Authorization: `Bearer ${token}`,
-        "User-Agent": "fungi-computer",
-        "X-GitHub-Api-Version": "2022-11-28",
-      },
-      redirect: "manual",
-      signal,
-    });
+    response = await answerWithin(
+      { service: "GitHub", ms: githubLimitMs, signal },
+      (bounded) =>
+        fetch(new URL(path, GITHUB_API), {
+          headers: {
+            Accept: "application/vnd.github+json",
+            Authorization: `Bearer ${token}`,
+            "User-Agent": "fungi-computer",
+            "X-GitHub-Api-Version": "2022-11-28",
+          },
+          redirect: "manual",
+          signal: bounded,
+        }),
+    );
   } catch (cause) {
     throw new VeilError(signal.aborted ? "cancelled" : "unavailable", cause);
   }
@@ -181,7 +188,11 @@ export function createGitHubRights(
         iss: returned.iss,
         now: (options.now ?? Date.now)(),
         fetch: (url, init) =>
-          fetch(url, { ...init, redirect: "manual", signal }),
+          answerWithin(
+            { service: "GitHub", ms: githubLimitMs, signal },
+            (bounded) =>
+              fetch(url, { ...init, redirect: "manual", signal: bounded }),
+          ),
       });
       if (bundle.tokens === undefined) throw new ConnectionsError("denied");
       return bundle.tokens.access_token;
@@ -190,7 +201,7 @@ export function createGitHubRights(
       throw new VeilError(
         signal.aborted
           ? "cancelled"
-          : cause instanceof TypeError
+          : cause instanceof TypeError || cause instanceof NoAnswerError
             ? "unavailable"
             : "denied",
         cause,

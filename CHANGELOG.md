@@ -1,5 +1,30 @@
 # @fungi.computer/veil
 
+## 0.16.0
+
+### Minor Changes
+
+- Changes since 0.15.3:
+
+  - fix(hub): stop waiting on a silent service and say which one
+  - perf(veil): load the secret pattern engine with its rules
+  - feat(hub): end an agent's account access with the admin who allowed it
+  - fix(veil): refuse an oversized upload instead of waiting on it
+  - fix(hub): choose a connected key's model from its whole list
+  - feat(hub): connect a model from the chat and go on with the message
+  - fix(veil): keep api connections off the raw door and move a repeated grant
+  - feat(deploy): let the tunnel and the key for own domains be switched on
+  - feat(sites): pay for an own domain from credit, a month at a time
+
+### Patch Changes
+
+- Updated dependencies
+- Updated dependencies
+- Updated dependencies
+  - @fungi.computer/cairn@0.1.3
+  - @fungi.computer/forage@0.10.0
+  - @fungi.computer/mycelium@0.6.40
+
 ## 0.15.3
 
 ### Patch Changes

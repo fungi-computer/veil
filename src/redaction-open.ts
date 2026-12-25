@@ -1,5 +1,8 @@
-import { RE2JS } from "re2js";
+import type { RE2JS } from "re2js";
 import type { MatchFollower, OpenMatch, TextSpan } from "./redaction.js";
+
+/** The loaded engine's compiler; a type-only import keeps it out of startup. */
+export type CompileExpression = (source: string) => RE2JS;
 
 /** A vendored rule as the redactor compiled it. */
 export type CompiledRule = Readonly<{
@@ -65,12 +68,15 @@ function newlinesIn(text: string, from: number, limit: number): number {
   return seen;
 }
 
-function tailRule(source: string, at: number, tail: string) {
+function tailRule(
+  source: string,
+  at: number,
+  tail: string,
+  compile: CompileExpression,
+) {
   const rest = source.slice(at);
   if (rest !== tail) return undefined;
-  const expression = RE2JS.compile(
-    (source.startsWith("(?i)") ? "(?i)" : "") + tail,
-  );
+  const expression = compile((source.startsWith("(?i)") ? "(?i)" : "") + tail);
   return {
     ended: (text: string, from: number) => expression.matcher(text).find(from),
     follow: (text: string, from: number): MatchFollower => {
@@ -107,14 +113,22 @@ function newlineRule(count: number) {
   };
 }
 
-export function openRules(rules: readonly CompiledRule[]): OpenRule[] {
+export function openRules(
+  rules: readonly CompiledRule[],
+  compile: CompileExpression,
+): OpenRule[] {
   return unboundedRules.map((declared) => {
     const rule = rules.find((candidate) => candidate.id === declared.id);
     const source = rule?.regex?.pattern() ?? "";
     const at = source.indexOf(declared.unbounded);
     const end =
       "tail" in declared
-        ? tailRule(source, at + declared.unbounded.length, declared.tail)
+        ? tailRule(
+            source,
+            at + declared.unbounded.length,
+            declared.tail,
+            compile,
+          )
         : newlineRule(declared.newlines);
     if (rule === undefined || at <= 0 || end === undefined)
       throw new Error(
@@ -123,7 +137,7 @@ export function openRules(rules: readonly CompiledRule[]): OpenRule[] {
     return {
       id: declared.id,
       keywords: rule.keywords,
-      opener: RE2JS.compile(source.slice(0, at)),
+      opener: compile(source.slice(0, at)),
       ...end,
     };
   });

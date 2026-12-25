@@ -166,6 +166,57 @@ it("places an HTTP secret only for its exact subject, host, path and method", as
   }
 });
 
+it("passes a binary body on unchanged, up to its size limit", async () => {
+  const h = fixture();
+  try {
+    const { connectionId } = await Effect.runPromise(
+      h.connections.begin("owner", {
+        requestId: "upload",
+        name: "Uploads",
+        surface: {
+          kind: "http",
+          destinations: [
+            { host: "api.example.com", pathPrefix: "/v1/", methods: ["POST"] },
+          ],
+        },
+        credential: { kind: "static", placement: "bearer" },
+        secret: h.secret,
+      }),
+    );
+    const subject = { kind: "computer", id: "work" } as const;
+    const grant = await Effect.runPromise(
+      h.connections.grant("owner", {
+        subject,
+        target: { kind: "secret", id: connectionId },
+        capability: "secret.use",
+        tools: "all",
+      }),
+    );
+    const send = h.connections.egress(subject, { connectionId, ...grant });
+    const upload = (body: Uint8Array<ArrayBuffer>) =>
+      send("https://api.example.com/v1/files", {
+        method: "POST",
+        body,
+        headers: { "content-type": "application/octet-stream" },
+        redirect: "manual",
+      });
+    const binary = Uint8Array.from({ length: 256 }, (_, i) => i);
+    expect((await upload(binary)).status).toBe(200);
+    expect(
+      new Uint8Array(
+        (await h.sent.at(-1)?.arrayBuffer()) ?? new ArrayBuffer(0),
+      ),
+    ).toEqual(binary);
+    expect((await upload(new Uint8Array(256 * 1024))).status).toBe(200);
+    await expect(upload(new Uint8Array(256 * 1024 + 1))).rejects.toMatchObject({
+      code: "too_large",
+    });
+    expect(h.sent).toHaveLength(2);
+  } finally {
+    h.database.close();
+  }
+});
+
 it("masks a bound host's echo of the placed value, across chunks and in headers, and audits it", async () => {
   const h = fixture();
   try {

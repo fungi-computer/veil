@@ -331,7 +331,7 @@ describe("connection records", () => {
       ),
     ).toBe("denied");
     expect(h.sent).toHaveLength(1);
-    // Raw egress cannot tell effects apart, so only an `all` grant may use it.
+    // Raw egress knows no operations or effects, so no grant may use it.
     const raw = h.connections.egress({ kind: "agent", id: "agent-a" }, ref(1));
     await expect(
       raw(new Request(`${base}/pets/1`, { redirect: "manual" })),
@@ -370,14 +370,14 @@ describe("connection records", () => {
         tools: "all",
       }),
     );
-    expect(
-      (
-        await h.connections.egress(
-          { kind: "agent", id: "agent-a" },
-          ref(all.grantVersion),
-        )(new Request(`${base}/pets/2`, { redirect: "manual" }))
-      ).status,
-    ).toBe(200);
+    const sentBefore = h.sent.length;
+    await expect(
+      h.connections.egress(
+        { kind: "agent", id: "agent-a" },
+        ref(all.grantVersion),
+      )(new Request(`${base}/pets/2`, { redirect: "manual" })),
+    ).rejects.toMatchObject({ code: "denied" });
+    expect(h.sent).toHaveLength(sentBefore);
     // An effect grant means nothing on an MCP surface.
     await expect(
       h

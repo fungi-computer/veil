@@ -142,7 +142,7 @@ export async function admitRequest(
       redirect: request.redirect,
       signal: request.signal,
     });
-  const bytes = await boundedBytes(request.clone());
+  const bytes = await boundedBytes(request);
   if (endpoint.kind === "mcp" && Array.isArray(tools)) {
     let name: string | null = null;
     // The SDK stays out of startup: it loads when a listed MCP grant first meets a body.

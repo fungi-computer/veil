@@ -165,7 +165,7 @@ describe("sealed custody", () => {
 });
 
 describe("openapi surface", () => {
-  it("stays inside its base path and projects the decoded table", async () => {
+  it("is reached through its operations alone and projects the decoded table", async () => {
     const preview = await normalizeOpenApi(
       JSON.stringify({
         openapi: "3.0.0",
@@ -205,40 +205,24 @@ describe("openapi surface", () => {
         tools: "all",
       }),
     );
-    const fetch = h.connections.egress(
-      { kind: "agent", id: "agent-a" },
-      {
-        connectionId,
-        grantVersion,
-      },
-    );
-    const get = (url: string) =>
-      fetch(new Request(url, { redirect: "manual" }));
-    expect((await get("https://api.example.com/v1/ping")).status).toBe(200);
-    expect(await code(get("https://api.example.com/v2/ping"))).toBe("denied");
-    expect(await code(get("https://api.example.com/v1evil/ping"))).toBe(
-      "denied",
-    );
-    const upload = (bytes: Uint8Array) =>
-      fetch(
-        new Request("https://api.example.com/v1/ping", {
-          method: "POST",
-          body: bytes,
-          headers: { "content-type": "application/octet-stream" },
-          redirect: "manual",
-        }),
+    const subject = { kind: "agent", id: "agent-a" } as const;
+    const ref = { connectionId, grantVersion };
+    const fetch = h.connections.egress(subject, ref);
+    for (const url of [
+      "https://api.example.com/v1/ping",
+      "https://api.example.com/v2/ping",
+      "https://api.example.com/v1evil/ping",
+    ])
+      expect(await code(fetch(new Request(url, { redirect: "manual" })))).toBe(
+        "denied",
       );
-    const binary = Uint8Array.from({ length: 256 }, (_, i) => i);
-    expect((await upload(binary)).status).toBe(200);
-    expect(
-      new Uint8Array(
-        (await h.sent.at(-1)?.arrayBuffer()) ?? new ArrayBuffer(0),
-      ),
-    ).toEqual(binary);
-    expect((await upload(new Uint8Array(256 * 1024))).status).toBe(200);
-    expect(await code(upload(new Uint8Array(256 * 1024 + 1)))).toBe(
-      "too_large",
+    expect(h.sent).toHaveLength(0);
+    await h.run(
+      h.connections.call(subject, ref, { operation: "ping", input: {} }),
     );
+    expect(h.sent.map(({ url }) => url)).toEqual([
+      "https://api.example.com/v1/ping",
+    ]);
     const projected = (
       await h.run(h.connections.projection({ kind: "agent", id: "agent-a" }))
     ).connections[0];

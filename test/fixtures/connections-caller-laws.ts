@@ -241,19 +241,17 @@ export async function proveConnectionsCaller(subject: CallerSubject) {
       }),
     );
     ref.grantVersion = allTools.grantVersion;
-    const aborted = new AbortController();
-    aborted.abort();
+    // An API is reached through `call` alone, whatever the grant holds.
     await assert.rejects(
       connections.egress(
         { kind: "agent", id: "agent-a" },
         ref,
       )(
         new Request(`${subject.baseUrl}/repos/fixture/selected`, {
-          signal: aborted.signal,
           redirect: "manual",
         }),
       ),
-      { name: "ConnectionsError", code: "unavailable" },
+      { name: "ConnectionsError", code: "denied" },
     );
     assert.equal(subject.requests(), beforeDenials);
     subject.providerStatus(503);

@@ -18,7 +18,8 @@ import {
 const CAMEL = "synthetic-camel-key-do-not-leak";
 const GATEWAY = "synthetic-gateway-token-do-not-leak";
 const PARALLEL = "synthetic-parallel-key-do-not-leak";
-const SECRETS = [CAMEL, GATEWAY, PARALLEL];
+const DOMAINS = "synthetic-site-domains-token-do-not-leak";
+const SECRETS = [CAMEL, GATEWAY, PARALLEL, DOMAINS];
 
 it("refuses encoded credential echoes from a host-registered keyed route", async () => {
   const root = "https://vault-echo.example/";
@@ -56,6 +57,8 @@ const env: ProviderKeyBindings = {
   PARALLEL_API_KEY: PARALLEL,
   AI_GATEWAY_ACCOUNT_ID: "acct1",
   AI_GATEWAY_ID: "gw1",
+  SITE_DOMAINS_API_TOKEN: DOMAINS,
+  SITE_DOMAINS_ZONE_ID: "zone1",
 };
 
 const GATEWAY_COMPAT =
@@ -111,6 +114,10 @@ const routes: readonly (readonly [ProviderRoute, string])[] = [
     "https://gateway.ai.cloudflare.com/v1/acct1/gw1/parallel/v1/search",
   ],
   ["ai-gateway-logs", GATEWAY_LOGS],
+  [
+    "site-domains",
+    "https://api.cloudflare.com/client/v4/zones/zone1/custom_hostnames?hostname=www.example.com",
+  ],
 ];
 
 it("attaches exactly the route's own credential and drops any a guest supplies", async () => {
@@ -213,6 +220,14 @@ it("refuses a destination outside the route before the key leaves Veil", async (
     [
       "ai-gateway-logs",
       "https://api.cloudflare.com/client/v4/accounts/acct1/ai-gateway/gateways/gw2/logs",
+    ],
+    [
+      "site-domains",
+      "https://api.cloudflare.com/client/v4/zones/zone2/custom_hostnames",
+    ],
+    [
+      "site-domains",
+      "https://api.cloudflare.com/client/v4/zones/zone1/dns_records",
     ],
   ];
   for (const [route, url] of wrong) {

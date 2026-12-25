@@ -390,6 +390,7 @@ it("fails the load when a held rule loses the span it is held by", async () => {
               )
             : undefined,
       })),
+      (source) => RE2JS.compile(source),
     );
   expect(compile((source) => source).map(({ id }) => id)).toEqual([
     "private-key",

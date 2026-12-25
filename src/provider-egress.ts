@@ -19,6 +19,9 @@ import { createKnownValueRedactor } from "./redaction.js";
  *   with the provider's `x-api-key` and the gateway's `cf-aig-authorization`.
  * - `ai-gateway-logs`: Cloudflare's API log read used for usage
  *   reconciliation, `Authorization: Bearer` with the gateway token.
+ * - `site-domains`: Cloudflare's custom hostnames of one zone, where a Team's
+ *   own domain for a Site is added, read and removed, `Authorization: Bearer`
+ *   with a key for that zone alone.
  * - `sanctions-screen`: the official OFAC SDN XML export, without a key.
  *
  * A host may also register keyed routes (`KeyedRoute`): a pinned
@@ -37,12 +40,20 @@ export type ProviderKeyBindings = Readonly<{
   /** Cloudflare account that owns the gateway; routes are scoped to it. */
   AI_GATEWAY_ACCOUNT_ID?: string;
   AI_GATEWAY_ID?: string;
+  /** Cloudflare API token that may only change certificates of the zone below. */
+  SITE_DOMAINS_API_TOKEN?: string;
+  SITE_DOMAINS_ZONE_ID?: string;
   /** Opt-in to the pinned public OFAC SDN XML export. No API key is needed. */
   SANCTIONS_SDN_URL?: string;
 }>;
 
 export type ProviderRoute =
-  "camel" | "ai-gateway" | "parallel" | "ai-gateway-logs" | "sanctions-screen";
+  | "camel"
+  | "ai-gateway"
+  | "parallel"
+  | "ai-gateway-logs"
+  | "site-domains"
+  | "sanctions-screen";
 
 const CAMEL_BASE = "https://stream.camelai.com/v1";
 const GATEWAY_ORIGIN = "https://gateway.ai.cloudflare.com";
@@ -92,6 +103,8 @@ const VEIL_OWNED_BINDINGS: ReadonlySet<string> = new Set([
   "AI_GATEWAY_ACCOUNT_ID",
   "AI_GATEWAY_ID",
   "SANCTIONS_SDN_URL",
+  "SITE_DOMAINS_API_TOKEN",
+  "SITE_DOMAINS_ZONE_ID",
   "WEBHOOK_TRIGGER_MASTER_KEY",
   "OPENAPI_CREDENTIAL_MASTER_KEY",
   "OPENAPI_CREDENTIAL_KEY_ID",
@@ -187,6 +200,18 @@ function target(
         ? undefined
         : { base: new URL(`${scope}/parallel`), credential, gatewayCredential };
     }
+    case "site-domains": {
+      const credential = present(env.SITE_DOMAINS_API_TOKEN);
+      const zone = present(env.SITE_DOMAINS_ZONE_ID);
+      return credential === undefined || zone === undefined
+        ? undefined
+        : {
+            base: new URL(
+              `${CLOUDFLARE_API_ORIGIN}/client/v4/zones/${encodeURIComponent(zone)}/custom_hostnames`,
+            ),
+            credential,
+          };
+    }
     case "ai-gateway-logs": {
       const credential = present(env.AI_GATEWAY_AUTH_TOKEN);
       const account = present(env.AI_GATEWAY_ACCOUNT_ID);
@@ -234,6 +259,7 @@ function authorize(
       return;
     case "camel":
     case "ai-gateway-logs":
+    case "site-domains":
       headers.set("authorization", `Bearer ${credential}`);
       return;
     case "ai-gateway":
@@ -381,6 +407,7 @@ const PROVIDER_ROUTES: ReadonlySet<string> = new Set<ProviderRoute>([
   "ai-gateway",
   "parallel",
   "ai-gateway-logs",
+  "site-domains",
   "sanctions-screen",
 ]);
 const isProviderRoute = (route: string): route is ProviderRoute =>
@@ -430,6 +457,7 @@ export function createProviderEgress<const K extends string = never>(
       if (!isProviderRoute(route)) return resolve(route) !== undefined;
       switch (route) {
         case "sanctions-screen":
+        case "site-domains":
           return target(env, route) !== undefined;
         case "camel":
           return present(env.CAMEL_API_KEY) !== undefined;

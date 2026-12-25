@@ -237,6 +237,13 @@ it("validates with a cheap authenticated read and reads only auth refusals as ba
   ).toBe("https://api.anthropic.com/v1/models?limit=1");
   expect(
     modelKeyValidationRequest(
+      { provider: "anthropic", baseUrl: "https://api.anthropic.com" },
+      signal,
+      true,
+    ).url,
+  ).toBe("https://api.anthropic.com/v1/models?limit=1000");
+  expect(
+    modelKeyValidationRequest(
       { provider: "openrouter", baseUrl: "https://openrouter.ai/api/v1" },
       signal,
     ).url,

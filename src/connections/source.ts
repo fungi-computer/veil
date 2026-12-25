@@ -94,6 +94,8 @@ export function connectionsSource(input: {
                           ),
                         };
                       } catch (cause) {
+                        // The host already said why, in its own words.
+                        if (cause instanceof CapabilityFailed) throw cause;
                         throw new CapabilityFailed({
                           namespace: "connectors",
                           operation: operation.name,

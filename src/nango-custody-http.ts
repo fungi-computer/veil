@@ -1,3 +1,4 @@
+import { answerWithin, NoAnswerError } from "@fungi.computer/cairn/deadline";
 import * as Schema from "effect/Schema";
 import { VeilError } from "./index.js";
 
@@ -6,6 +7,9 @@ const deletedSchema = Schema.Struct({ success: Schema.Literal(true) });
 const absentSchema = Schema.Struct({
   error: Schema.Struct({ code: Schema.Literal("unknown_connection") }),
 });
+
+/** A token read, an import or a delete answers in seconds. */
+const controlLimitMs = 20_000;
 
 /** Shared Nango API-key transport policy for private credential custodians. */
 export function createNangoCustodyHttp(
@@ -39,19 +43,28 @@ export function createNangoCustodyHttp(
     path: string,
     signal: AbortSignal,
     init: RequestInit & { headers?: Headers },
+    /** Longer only where Nango forwards to the connected service. */
+    limit: Readonly<{ service: string; ms: number }> = {
+      service: "The connection service",
+      ms: controlLimitMs,
+    },
   ): Promise<Response> => {
     const headers = init.headers ?? new Headers();
     headers.set("Authorization", `Bearer ${options.apiKey}`);
     try {
-      signal.throwIfAborted();
-      return await fetch(new URL(path, server), {
-        ...init,
-        headers,
-        signal,
-        redirect: "manual",
-      });
-    } catch {
-      throw new VeilError(signal.aborted ? "cancelled" : "unavailable");
+      return await answerWithin({ ...limit, signal }, (bounded) =>
+        fetch(new URL(path, server), {
+          ...init,
+          headers,
+          signal: bounded,
+          redirect: "manual",
+        }),
+      );
+    } catch (error) {
+      throw new VeilError(
+        signal.aborted ? "cancelled" : "unavailable",
+        error instanceof NoAnswerError ? error : undefined,
+      );
     }
   };
 

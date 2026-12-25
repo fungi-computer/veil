@@ -1,8 +1,13 @@
 import { Buffer } from "node:buffer";
-import { RE2JS } from "re2js";
+import type { RE2JS } from "re2js";
 import { z } from "zod";
 import { VeilError } from "./index.js";
-import { openFrom, openRules, type OpenRule } from "./redaction-open.js";
+import {
+  openFrom,
+  openRules,
+  type CompileExpression,
+  type OpenRule,
+} from "./redaction-open.js";
 import type { configuration as generatedRules } from "./redaction-rules.generated.js";
 
 /**
@@ -159,34 +164,36 @@ const validValues = (values: readonly string[]) =>
   values.reduce((length, value) => length + value.length, 0) <=
     maxRegisteredLength;
 
-const regex = z.string().transform((source) => RE2JS.compile(source));
-const allowlist = z.strictObject({
-  description: z.string().optional(),
-  regexTarget: z.enum(["secret", "match", "line"]).default("secret"),
-  condition: z.enum(["OR", "AND"]).default("OR"),
-  regexes: z.array(regex).default([]),
-  stopwords: z.array(z.string()).default([]),
-  paths: z.array(regex).default([]),
-});
-const patternConfig = z.strictObject({
-  title: z.string(),
-  minVersion: z.string(),
-  allowlist,
-  rules: z.array(
-    z.strictObject({
-      id: z.string(),
-      description: z.string(),
-      regex: regex.optional(),
-      path: regex.optional(),
-      entropy: z.number().default(0),
-      secretGroup: z.number().int().nonnegative().default(0),
-      keywords: z.array(z.string()).default([]),
-      allowlists: z.array(allowlist).default([]),
-    }),
-  ),
-});
-type PatternConfig = z.infer<typeof patternConfig>;
-type Allowlist = z.infer<typeof allowlist>;
+function patternConfig(compile: CompileExpression) {
+  const regex = z.string().transform(compile);
+  const allowlist = z.strictObject({
+    description: z.string().optional(),
+    regexTarget: z.enum(["secret", "match", "line"]).default("secret"),
+    condition: z.enum(["OR", "AND"]).default("OR"),
+    regexes: z.array(regex).default([]),
+    stopwords: z.array(z.string()).default([]),
+    paths: z.array(regex).default([]),
+  });
+  return z.strictObject({
+    title: z.string(),
+    minVersion: z.string(),
+    allowlist,
+    rules: z.array(
+      z.strictObject({
+        id: z.string(),
+        description: z.string(),
+        regex: regex.optional(),
+        path: regex.optional(),
+        entropy: z.number().default(0),
+        secretGroup: z.number().int().nonnegative().default(0),
+        keywords: z.array(z.string()).default([]),
+        allowlists: z.array(allowlist).default([]),
+      }),
+    ),
+  });
+}
+type PatternConfig = z.infer<ReturnType<typeof patternConfig>>;
+type Allowlist = PatternConfig["allowlist"];
 /** The rule table's decoded shape; the loader still parses it on first use. */
 export type GeneratedRuleTable = typeof generatedRules;
 
@@ -310,10 +317,11 @@ export function patternRedactorLoader(
   return async () => {
     // A failed read, parse or compile is retried on the next call, so no
     // rejection stays cached.
-    compiled ??= readRules()
-      .then((rules) => {
-        const config = patternConfig.parse(rules);
-        return { config, open: openRules(config.rules) };
+    compiled ??= Promise.all([readRules(), import("re2js")])
+      .then(([rules, { RE2JS }]) => {
+        const compile = (source: string): RE2JS => RE2JS.compile(source);
+        const config = patternConfig(compile).parse(rules);
+        return { config, open: openRules(config.rules, compile) };
       })
       .catch((cause: unknown) => {
         compiled = undefined;
@@ -354,8 +362,8 @@ function patternRedactor({
   };
 }
 
-// The rule table loads on first use, so a host that never scans pays no
-// startup heap for it.
+// The rule table and its RE2 engine load on first use, so a host that never
+// scans pays no startup heap for them.
 const loadGeneratedRules = patternRedactorLoader(
   async () => (await import("./redaction-rules.generated.js")).configuration,
 );

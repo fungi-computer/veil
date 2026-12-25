@@ -15,6 +15,8 @@ export type NangoCustodyOptions = Readonly<{
 }>;
 
 const defaultTimeoutMs = 10_000;
+/** How long the connected service behind Nango's proxy may take to answer. */
+const proxyLimitMs = 60_000;
 /** A dispatched write may have run even if Nango cannot return its answer. */
 const outage = (cause: unknown, sentWrite = false) =>
   cause instanceof ConnectionsError
@@ -79,13 +81,18 @@ export function createNangoCustody(
         // A request cancelled before dispatch cannot have changed the service.
         request.signal.throwIfAborted();
         const response = await http
-          .call(`/proxy${target.pathname}${target.search}`, request.signal, {
-            method: request.method,
-            headers,
-            body: request.method === "GET" ? null : request.body,
-            // Native Node fetch requires this for a stream; Workers accepts it.
-            duplex: "half",
-          })
+          .call(
+            `/proxy${target.pathname}${target.search}`,
+            request.signal,
+            {
+              method: request.method,
+              headers,
+              body: request.method === "GET" ? null : request.body,
+              // Native Node fetch requires this for a stream; Workers accepts it.
+              duplex: "half",
+            },
+            { service: "The connected service", ms: proxyLimitMs },
+          )
           .catch((cause: unknown) => {
             throw outage(cause, write);
           });
