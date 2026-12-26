@@ -363,6 +363,7 @@ export function createConnections(options: ConnectionsOptions) {
     enqueueLocator,
     enqueueCleanup,
     markReconnect,
+    markRecovered,
     retireAttempt,
   } = createCleanup({
     ownerId,
@@ -824,7 +825,7 @@ export function createConnections(options: ConnectionsOptions) {
           revision,
           granted: granted
             .map((g) => ({ g, row: connection(g.target.id) }))
-            .filter(({ row }) => row.state === "active"),
+            .filter(({ row }) => sendable(row)),
         };
       });
       const connections = [];
@@ -925,6 +926,14 @@ export function createConnections(options: ConnectionsOptions) {
     grantor: string;
     subject: ConnectionSubject | null;
   }>;
+  /**
+   * A pasted credential marked for reconnecting is asked for again at each
+   * call: its custodian answers for it every time, so one wrong mark never
+   * ends the connection. A lost sign-in needs its person.
+   */
+  const sendable = (row: ConnectionRow) =>
+    row.state === "active" ||
+    (row.state === "reconnect_required" && row.credential.kind === "static");
   /** The grant, the connection and the grantor must all still stand. */
   const admitted = (subject: ConnectionSubject, ref: EgressRef): Admission => {
     decode(subjectSchema, subject);
@@ -937,8 +946,7 @@ export function createConnections(options: ConnectionsOptions) {
     )
       throw new ConnectionsError("revoked");
     if (row.state === "pending") throw new ConnectionsError("pending");
-    if (row.state === "reconnect_required")
-      throw new ConnectionsError("reconnect_required");
+    if (!sendable(row)) throw new ConnectionsError("reconnect_required");
     authorize(held.grantor, "grantor");
     return {
       row,
@@ -1009,13 +1017,18 @@ export function createConnections(options: ConnectionsOptions) {
             )
       ).pipe(
         Effect.tapError((error) =>
-          error.code === "reconnect_required"
+          error.code === "reconnect_required" && row.state === "active"
             ? sync(() => {
                 markReconnect(row.id);
               })
             : Effect.void,
         ),
       );
+      // A refusal can be the custodian's own words, so only a success clears it.
+      if (row.state === "reconnect_required" && response.ok)
+        yield* sync(() => {
+          markRecovered(row.id);
+        });
       const stillCurrent = yield* sync(admit).pipe(Effect.result);
       if (
         stillCurrent._tag === "Failure" ||
@@ -1318,7 +1331,7 @@ export function createConnections(options: ConnectionsOptions) {
     if (row.state === "revoked") throw new ConnectionsError("revoked");
     if (expectedVersion !== null && row.version !== expectedVersion)
       throw new ConnectionsError("conflict");
-    if (row.state !== "active") throw new ConnectionsError("pending");
+    if (!sendable(row)) throw new ConnectionsError("pending");
     return {
       row,
       tools: "all" as const,

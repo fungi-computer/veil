@@ -72,6 +72,10 @@ function fakeNango(seen: Seen[]) {
         ? json({ success: true })
         : json({ error: { code: "unknown_connection" } }, 400);
     }
+    if (request.method === "GET" && url.pathname.startsWith("/connection/"))
+      return held.has(decodeURIComponent(url.pathname.split("/")[2] ?? ""))
+        ? json({ credentials: { type: "API_KEY", apiKey: "unread" } })
+        : json({ error: { code: "not_found", message: "No connection" } }, 404);
     if (url.pathname.startsWith("/proxy/")) {
       const found = held.get(request.headers.get("connection-id") ?? "");
       if (found === undefined)
@@ -154,7 +158,7 @@ const code = (effect: Effect.Effect<unknown, ConnectionsError>) =>
     }),
   );
 
-/** A failed proxy response also refuses use; Nango's 400 is not terminal credential evidence. */
+/** A failed proxy response also refuses use. */
 const proxyCode = (effect: Effect.Effect<Response, ConnectionsError>) =>
   Effect.runPromise(
     Effect.match(effect, {
@@ -290,7 +294,7 @@ it.each([500, 502, 503, 504])(
   },
 );
 
-it.each([400, 401, 403, 429])(
+it.each([400, 401, 403, 404, 429])(
   "preserves the service's ordinary %s refusal through the proxy",
   async (status) => {
     vi.stubGlobal("fetch", () =>
@@ -307,6 +311,96 @@ it.each([400, 401, 403, 429])(
     expect(await response.text()).toBe("refused");
   },
 );
+
+const proxied = (answers: (path: string) => Response) => {
+  const asked: string[] = [];
+  vi.stubGlobal("fetch", (input: URL) => {
+    asked.push(input.pathname);
+    return Promise.resolve(answers(input.pathname));
+  });
+  const custody = createNangoCustody(nangoOptions);
+  return {
+    asked,
+    send: () =>
+      custody.inject(
+        address,
+        "held-connection",
+        new Request("https://api.example.com/v1/pets"),
+      ),
+  };
+};
+/** What Nango's proxy says for a connection it does not hold. */
+const cannotUse = () =>
+  Response.json(
+    { error: { code: "server_error", message: "Failed to get connection" } },
+    { status: 400 },
+  );
+
+it("asks Nango itself before a refusal ends a connection", async () => {
+  const gone = proxied((path) =>
+    path.startsWith("/proxy/")
+      ? cannotUse()
+      : Response.json({ error: { code: "not_found" } }, { status: 404 }),
+  );
+  expect(await code(gone.send())).toBe("reconnect_required");
+  expect(gone.asked).toEqual(["/proxy/v1/pets", "/connection/held-connection"]);
+});
+
+it.each([
+  ["still holds it", () => Response.json({ credentials: {} })],
+  ["has no such page", () => new Response("no route", { status: 404 })],
+  [
+    "lost its integration",
+    () =>
+      Response.json(
+        { error: { code: "unknown_provider_config" } },
+        { status: 400 },
+      ),
+  ],
+  ["is down", () => new Response("down", { status: 503 })],
+])(
+  "a service copying Nango's words ends nothing when Nango %s",
+  async (_name, answer) => {
+    const copied = proxied((path) =>
+      path.startsWith("/proxy/") ? cannotUse() : answer(),
+    );
+    const response = await run(copied.send());
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      error: { code: "server_error" },
+    });
+  },
+);
+
+it("does not ask Nango about a service's ordinary refusal", async () => {
+  const refused = proxied(() =>
+    Response.json({ error: { code: "bad_filter" } }, { status: 400 }),
+  );
+  expect((await run(refused.send())).status).toBe(400);
+  expect(refused.asked).toEqual(["/proxy/v1/pets"]);
+});
+
+it.each([
+  ["isn't UTF-8", Uint8Array.from([0x7b, 0xe9, 0xff, 0x7d])],
+  ["is over the limit", new Uint8Array(5 * 1024 * 1024).fill(0x20)],
+])("hands back a service's 400 whole when its body %s", async (_name, body) => {
+  // In parts, as a network body comes: the rest waits for whoever reads it.
+  const parts = () => {
+    let at = 0;
+    return new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (at >= body.byteLength) controller.close();
+        else controller.enqueue(body.slice(at, (at += 16 * 1024)));
+      },
+    });
+  };
+  const refused = proxied(() => new Response(parts(), { status: 400 }));
+  const response = await run(refused.send());
+  expect(response.status).toBe(400);
+  const answered = new Uint8Array(await response.arrayBuffer());
+  expect(Buffer.compare(answered, body)).toBe(0);
+  expect(refused.asked).toEqual(["/proxy/v1/pets"]);
+});
 
 it.each(["POST", "PUT", "PATCH", "DELETE"])(
   "does not invite a blind retry after an ambiguous proxy failure on %s",

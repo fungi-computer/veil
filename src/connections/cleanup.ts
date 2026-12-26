@@ -96,6 +96,14 @@ export function createCleanup(deps: {
     );
     bump();
   };
+  /** The custodian used the credential again: whoever held the connection keeps it. */
+  const markRecovered = (id: string) => {
+    sql.exec(
+      "UPDATE veil_connections SET state = 'active' WHERE id = ? AND state = 'reconnect_required'",
+      id,
+    );
+    bump();
+  };
   /** An attempt ends: its sealed verifier goes to cleanup and a still-pending connection is withdrawn. */
   const retireAttempt = (attempt: AttemptRow, status: string) => {
     sql.exec(
@@ -137,6 +145,7 @@ export function createCleanup(deps: {
     enqueueLocator,
     enqueueCleanup,
     markReconnect,
+    markRecovered,
     retireAttempt,
   };
 }

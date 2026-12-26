@@ -47,6 +47,22 @@ export function createNangoCustody(
   const http = createNangoCustodyHttp(options);
   const timeoutMs = options.requestTimeoutMs ?? defaultTimeoutMs;
   const signal = () => AbortSignal.timeout(timeoutMs);
+  /** Whether Nango says it no longer holds this connection; any doubt is no. */
+  const gone = async (locator: string, from: AbortSignal) => {
+    try {
+      const answer = await http.read(
+        locator,
+        options.staticIntegrationId,
+        false,
+        AbortSignal.any([from, signal()]),
+      );
+      if (answer.status === 404) return await http.lost(answer);
+      await answer.body?.cancel();
+      return false;
+    } catch {
+      return false;
+    }
+  };
   return {
     put: (address, secret) =>
       attempt(async () => {
@@ -96,8 +112,14 @@ export function createNangoCustody(
           .catch((cause: unknown) => {
             throw outage(cause, write);
           });
-        // Nango's own refusal of a connection it no longer holds is not the provider's answer.
-        if (response.status === 404) {
+        // Nango passes the service's own refusals through unchanged, a 404 included.
+        // Its proxy answers for a connection it can't use with a 400 `server_error`.
+        // The service could send the same words, so Nango itself is asked.
+        if (
+          response.status === 400 &&
+          (await http.refuses(response.clone(), "server_error")) &&
+          (await gone(locator, request.signal))
+        ) {
           await response.body?.cancel();
           throw new ConnectionsError("reconnect_required");
         }

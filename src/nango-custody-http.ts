@@ -8,6 +8,32 @@ const absentSchema = Schema.Struct({
   error: Schema.Struct({ code: Schema.Literal("unknown_connection") }),
 });
 
+const refusalSchema = Schema.Struct({
+  error: Schema.Struct({ code: Schema.String }),
+});
+
+/** Nango's own error bodies are far smaller than this. */
+const refusalBytes = 64 * 1024;
+/** The whole of a short body as text. */
+const shortText = async (response: Response): Promise<string> => {
+  const reader: ReadableStreamDefaultReader<Uint8Array> | undefined =
+    response.body?.getReader();
+  const decoder = new TextDecoder();
+  let size = 0;
+  let text = "";
+  for (;;) {
+    const next = await reader?.read();
+    if (next === undefined || next.done) return text + decoder.decode();
+    size += next.value.byteLength;
+    if (size > refusalBytes) {
+      // On a clone this settles only once the other copy is read or dropped.
+      void Promise.allSettled([reader?.cancel()]);
+      throw new VeilError("invalid_response");
+    }
+    text += decoder.decode(next.value, { stream: true });
+  }
+};
+
 /** A token read, an import or a delete answers in seconds. */
 const controlLimitMs = 20_000;
 
@@ -84,7 +110,41 @@ export function createNangoCustodyHttp(
     }
   };
 
+  /** Whether this is Nango's own error body with this code; any doubt is no. */
+  const refuses = async (
+    response: Response,
+    code: string,
+  ): Promise<boolean> => {
+    try {
+      const own = decode(refusalSchema, await shortText(response));
+      return own.error.code === code;
+    } catch {
+      return false;
+    }
+  };
+  /** Read one connection from Nango. The credential in the answer is the caller's to read or drop. */
+  const read = (
+    locator: string,
+    integrationId: string,
+    fresh: boolean,
+    signal: AbortSignal,
+  ) => {
+    const query = new URLSearchParams({ provider_config_key: integrationId });
+    if (fresh) query.set("force_refresh", "true");
+    return call(
+      `/connection/${encodeURIComponent(locator)}?${query.toString()}`,
+      signal,
+      {},
+    );
+  };
+  /** Only Nango's `not_found` for a connection says it no longer holds it. */
+  const lost = async (answer: Response): Promise<boolean> =>
+    answer.status === 404 && (await refuses(answer, "not_found"));
+
   return {
+    refuses,
+    read,
+    lost,
     async importCredential(
       input: Readonly<{
         integrationId: string;

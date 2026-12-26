@@ -112,11 +112,13 @@ must report unavailable instead of substituting fake custody.
 `inject` sends through Nango's proxy, which attaches the credential; the pinned
 deletion endpoint returns `200 {success:true}` after deletion and
 `400 {error:{code:"unknown_connection"}}` when the connection is absent, and
-only those settle cleanup. The adapter maps a proxy `404` to reconnect-required.
-The pinned server instead returns an ambiguous `400` `server_error` when a
-connection is missing; that failed HTTP response does not establish terminal
-credential invalidity. Cancellation stops the caller waiting; it does not prove
-upstream work stopped or rolled back.
+only those settle cleanup. A service's own refusal, a `404` included, comes back
+unchanged. For a connection it cannot use, the pinned proxy answers `400`
+`server_error`. A service could send the same body, so the adapter then reads
+the connection from Nango: only `404` `not_found` makes it reconnect-required.
+That mark does not lock a pasted credential: each later call asks again, and the
+first one that works clears it. Cancellation stops the caller waiting; it does
+not prove upstream work stopped or rolled back.
 
 GitHub needs four settings of one GitHub App: `GITHUB_CLIENT_ID` and
 `GITHUB_CLIENT_SECRET` for the sign-in, `GITHUB_APP_SLUG` for the page where

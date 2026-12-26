@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 import { ConnectionsError } from "./connections/contract.js";
 import { isRepositoryProof, type RepositoryProof } from "./github-rights.js";
+import { VeilError } from "./index.js";
 import { createNangoCustodyHttp } from "./nango-custody-http.js";
 
 export type {
@@ -104,27 +105,38 @@ export function createGitHubAppCustody(
     },
     /**
      * A current installation token. `fresh` asks Nango to refresh it first.
-     * A connection Nango no longer holds, or whose App access GitHub ended,
-     * is `reconnect_required`; an outage is `unavailable`.
+     * A connection Nango no longer holds is `reconnect_required`, a renewal
+     * that failed is `expired`, and anything else is `unavailable`.
      */
     token: async (
       locator: string,
       fresh: boolean,
       signal: AbortSignal,
     ): Promise<string> => {
-      const query = new URLSearchParams({
-        provider_config_key: options.appIntegrationId,
-      });
-      if (fresh) query.set("force_refresh", "true");
-      const response = await call(
-        `/connection/${encodeURIComponent(locator)}?${query.toString()}`,
-        signal,
-        {},
-      );
-      if ([400, 401, 403, 404].includes(response.status)) {
-        await response.body?.cancel();
-        throw new ConnectionsError("reconnect_required");
+      let response: Response;
+      try {
+        response = await http.read(
+          locator,
+          options.appIntegrationId,
+          fresh,
+          signal,
+        );
+      } catch (cause) {
+        throw new ConnectionsError("unavailable", { cause });
       }
+      // Nango answers every failed renewal alike, whether GitHub was down or the
+      // App was removed there, so the link stays and the next call asks again.
+      if (
+        response.status === 400 &&
+        (await http.refuses(response.clone(), "invalid_credentials"))
+      ) {
+        await response.body?.cancel();
+        throw new VeilError("expired");
+      }
+      if (response.status === 404)
+        throw new ConnectionsError(
+          (await http.lost(response)) ? "reconnect_required" : "unavailable",
+        );
       if (!response.ok) {
         await response.body?.cancel();
         throw new ConnectionsError("unavailable");

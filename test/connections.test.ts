@@ -73,7 +73,7 @@ function testCustody(upstream: (request: Request) => Response) {
     removed,
     sent,
     failRemoves: (n: number) => (failRemove = n),
-    needReconnect: () => (reconnect = true),
+    needReconnect: (needed = true) => (reconnect = needed),
   };
 }
 
@@ -590,8 +590,9 @@ describe("connections core", () => {
     ).toBe(200);
   });
 
-  it("marks reconnect-required when custody asks and refuses until then", async () => {
-    const h = harness();
+  it("marks reconnect-required when custody asks, and works again with the next successful call", async () => {
+    let status = 200;
+    const h = harness(() => Response.json({ ok: true }, { status }));
     const { connectionId } = await h.connect();
     const { grantVersion } = await h.run(
       h.connections.grant("owner", {
@@ -615,10 +616,28 @@ describe("connections core", () => {
     expect((await h.run(h.connections.list("owner")))[0]?.state).toBe(
       "reconnect_required",
     );
-    expect(
-      (await h.run(h.connections.projection({ kind: "agent", id: "agent-a" })))
-        .connections,
-    ).toEqual([]);
+    // The Agent keeps its access, so its next call can show the mark was wrong.
+    const held = async () =>
+      (
+        await h.run(h.connections.projection({ kind: "agent", id: "agent-a" }))
+      ).connections.map((entry) => entry.connectionId);
+    expect(await held()).toEqual([connectionId]);
+    h.needReconnect(false);
+    // A refusal may be the custodian's own, so it says nothing about the key.
+    status = 400;
+    expect((await call(fetch, "t")).status).toBe(400);
+    expect((await h.run(h.connections.list("owner")))[0]?.state).toBe(
+      "reconnect_required",
+    );
+    status = 200;
+    expect((await call(fetch, "t")).status).toBe(200);
+    expect((await h.run(h.connections.list("owner")))[0]?.state).toBe("active");
+    // Ended access stays ended, whatever the custodian says.
+    h.needReconnect();
+    expect(await code(call(fetch, "t"))).toBe("reconnect_required");
+    h.needReconnect(false);
+    await h.run(h.connections.revoke("owner", { connectionId }));
+    expect(await code(call(fetch, "t"))).toBe("revoked");
   });
 
   it("retries custody cleanup a bounded number of times", async () => {

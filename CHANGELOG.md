@@ -1,5 +1,14 @@
 # @fungi.computer/veil
 
+## 0.16.1
+
+### Patch Changes
+
+- Changes since 0.16.0:
+
+  - fix(veil): hand back every refusal of a service whole
+  - fix(connections): keep a connection when the service answers 404
+
 ## 0.16.0
 
 ### Minor Changes

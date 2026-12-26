@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { ConnectionsError } from "../src/connections/contract.js";
 import { createGitHubAppCustody } from "../src/github-app.js";
+import { VeilError } from "../src/index.js";
 import { proven } from "./github-person.fixture.js";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -45,15 +46,22 @@ it("treats a connection Nango lost as reconnect-required, an outage as unavailab
       await app.token("conn-1", false, signal());
       return "ok";
     } catch (error) {
-      return error instanceof ConnectionsError ? error.code : "unexpected";
+      return error instanceof ConnectionsError || error instanceof VeilError
+        ? error.code
+        : "unexpected";
     }
   };
-  for (const [status, code] of [
-    [404, "reconnect_required"],
-    [401, "reconnect_required"],
-    [500, "unavailable"],
+  for (const [status, answer, code] of [
+    [404, "not_found", "reconnect_required"],
+    // Nango's answer for every failed renewal, a GitHub outage included.
+    [400, "invalid_credentials", "expired"],
+    // About this host's own Nango key or its route, never the link.
+    [401, "unauthorized", "unavailable"],
+    [403, "forbidden", "unavailable"],
+    [404, "no_route", "unavailable"],
+    [500, "server_error", "unavailable"],
   ] as const) {
-    stub(() => new Response("{}", { status }));
+    stub(() => Response.json({ error: { code: answer } }, { status }));
     expect(await outcome()).toBe(code);
   }
   stub(() => Response.json({ credentials: {} }));

@@ -1,4 +1,4 @@
-/* global fetch, console, process */
+/* global fetch, console, process, Request */
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -9,6 +9,7 @@ import { createServer as createPortReservation } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
+import * as Effect from "effect/Effect";
 import { createNangoCustody } from "../src/connections/nango.js";
 import {
   proveConnectionsCaller,
@@ -214,14 +215,45 @@ async function main() {
     return Promise.resolve();
   };
   cleanup.push(resume);
+  const custody = createNangoCustody({
+    serverUrl,
+    apiKey,
+    staticIntegrationId: integration,
+    requestTimeoutMs: 1000,
+  });
+  stage = "supplier-refusals";
+  const at = {
+    ownerId: "team-a",
+    connectionId: `refusals-${run}`,
+    credential: { kind: "static", placement: "bearer" },
+  };
+  const send = () =>
+    Effect.runPromise(
+      custody.inject(
+        at,
+        at.connectionId,
+        new Request(`${baseUrl}/repos/fixture/selected`),
+      ),
+    );
+  await Effect.runPromise(custody.put(at, secret));
+  for (const refused of [400, 404]) {
+    status = refused;
+    const answer = await send();
+    assert.equal(answer.status, refused, "the service's own refusal");
+    assert.deepEqual(await answer.json(), repository);
+  }
+  status = 200;
+  assert.equal((await send()).status, 200);
+  assert.equal(
+    await Effect.runPromise(custody.remove(at, at.connectionId)),
+    "deleted",
+  );
+  await assert.rejects(send(), { code: "reconnect_required" });
+  assert.equal(count, 3, "a lost connection sends nothing");
+  count = 0;
   stage = "caller-laws";
   await proveConnectionsCaller({
-    custody: createNangoCustody({
-      serverUrl,
-      apiKey,
-      staticIntegrationId: integration,
-      requestTimeoutMs: 1000,
-    }),
+    custody,
     baseUrl,
     secret,
     requests: () => count,

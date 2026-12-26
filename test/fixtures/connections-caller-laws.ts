@@ -254,8 +254,13 @@ export async function proveConnectionsCaller(subject: CallerSubject) {
       { name: "ConnectionsError", code: "denied" },
     );
     assert.equal(subject.requests(), beforeDenials);
-    subject.providerStatus(503);
+    // The service has no such thing: the call fails and the connection stands.
+    subject.providerStatus(404);
     assert.equal(await code(call()), "invalid_response");
+    assert.equal((await run(connections.list("owner")))[0]?.state, "active");
+    // A proxy in between cannot tell whose 503 it is.
+    subject.providerStatus(503);
+    assert.match(await code(call()), /^(?:invalid_response|unavailable)$/u);
     subject.providerStatus(200);
     assert.equal((await run(connections.list("owner")))[0]?.state, "active");
     await subject.pause();
