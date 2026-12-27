@@ -15,6 +15,11 @@ import { createKnownValueRedactor } from "./redaction.js";
  * - `camel`: Camel's hosted stream, `Authorization: Bearer`.
  * - `ai-gateway`: Cloudflare AI Gateway's OpenAI-compatible route, with the
  *   gateway token as `cf-aig-authorization` and no `Authorization`.
+ * - `ai-gateway-rest`: the same gateway's models that Cloudflare serves on its
+ *   REST API alone, `Authorization: Bearer` with the gateway token and
+ *   `cf-aig-gateway-id` set here.
+ * - `ai-gateway-run`: that REST API's per-model route, for the multipart image
+ *   models the Workers AI binding cannot send through a gateway.
  * - `parallel`: Parallel Search through the AI Gateway's `/parallel` route,
  *   with the provider's `x-api-key` and the gateway's `cf-aig-authorization`.
  * - `ai-gateway-logs`: Cloudflare's API log read used for usage
@@ -50,6 +55,8 @@ export type ProviderKeyBindings = Readonly<{
 export type ProviderRoute =
   | "camel"
   | "ai-gateway"
+  | "ai-gateway-rest"
+  | "ai-gateway-run"
   | "parallel"
   | "ai-gateway-logs"
   | "site-domains"
@@ -92,6 +99,8 @@ type Target = Readonly<{
   base: URL;
   credential?: string;
   gatewayCredential?: string;
+  /** The gateway a REST call is made through, named in its own header. */
+  gatewayId?: string;
   keyed?: KeyedRoute;
 }>;
 
@@ -190,6 +199,23 @@ function target(
         ? undefined
         : { base: new URL(`${scope}/compat`), credential };
     }
+    case "ai-gateway-rest":
+    case "ai-gateway-run": {
+      const credential = present(env.AI_GATEWAY_AUTH_TOKEN);
+      const account = present(env.AI_GATEWAY_ACCOUNT_ID);
+      const gatewayId = present(env.AI_GATEWAY_ID);
+      return credential === undefined ||
+        account === undefined ||
+        gatewayId === undefined
+        ? undefined
+        : {
+            base: new URL(
+              `${CLOUDFLARE_API_ORIGIN}/client/v4/accounts/${encodeURIComponent(account)}/ai/${route === "ai-gateway-rest" ? "v1" : "run"}`,
+            ),
+            credential,
+            gatewayId,
+          };
+    }
     case "parallel": {
       const credential = present(env.PARALLEL_API_KEY);
       const gatewayCredential = present(env.AI_GATEWAY_AUTH_TOKEN);
@@ -242,8 +268,7 @@ function within(url: URL, base: URL): boolean {
 function authorize(
   route: ProviderRoute,
   headers: Headers,
-  credential: string | undefined,
-  gatewayCredential: string | undefined,
+  { credential, gatewayCredential, gatewayId }: Target,
 ): void {
   if (credential === undefined) throw new VeilError("unavailable");
   for (const name of [
@@ -264,6 +289,12 @@ function authorize(
       return;
     case "ai-gateway":
       headers.set("cf-aig-authorization", `Bearer ${credential}`);
+      return;
+    case "ai-gateway-rest":
+    case "ai-gateway-run":
+      if (gatewayId === undefined) throw new VeilError("unavailable");
+      headers.set("authorization", `Bearer ${credential}`);
+      headers.set("cf-aig-gateway-id", gatewayId);
       return;
     case "parallel":
       if (gatewayCredential === undefined) throw new VeilError("unavailable");
@@ -405,6 +436,8 @@ async function fetchFixed(
 const PROVIDER_ROUTES: ReadonlySet<string> = new Set<ProviderRoute>([
   "camel",
   "ai-gateway",
+  "ai-gateway-rest",
+  "ai-gateway-run",
   "parallel",
   "ai-gateway-logs",
   "site-domains",
@@ -464,6 +497,8 @@ export function createProviderEgress<const K extends string = never>(
         case "parallel":
           return present(env.PARALLEL_API_KEY) !== undefined;
         case "ai-gateway":
+        case "ai-gateway-rest":
+        case "ai-gateway-run":
         case "ai-gateway-logs":
           return present(env.AI_GATEWAY_AUTH_TOKEN) !== undefined;
       }
@@ -501,16 +536,12 @@ export function createProviderEgress<const K extends string = never>(
       if (!isProviderRoute(route) || route === "sanctions-screen")
         return fetchFixed(resolved, request, transport);
       const headers = new Headers(
-        resolved.base.origin === GATEWAY_ORIGIN
+        resolved.base.origin === GATEWAY_ORIGIN ||
+          resolved.gatewayId !== undefined
           ? aiGatewayHeaders(request.headers)
           : request.headers,
       );
-      authorize(
-        route,
-        headers,
-        resolved.credential,
-        resolved.gatewayCredential,
-      );
+      authorize(route, headers, resolved);
       try {
         return await transport(
           new Request(request, { headers, redirect: "manual" }),

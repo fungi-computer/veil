@@ -106,6 +106,11 @@ async function refusal(attempt: Promise<Response>): Promise<VeilError> {
   throw new Error("expected the attempt to be refused");
 }
 
+const GATEWAY_REST =
+  "https://api.cloudflare.com/client/v4/accounts/acct1/ai/v1/chat/completions";
+const GATEWAY_RUN =
+  "https://api.cloudflare.com/client/v4/accounts/acct1/ai/run/@cf/black-forest-labs/flux-2-klein-4b";
+
 const routes: readonly (readonly [ProviderRoute, string])[] = [
   ["camel", "https://stream.camelai.com/v1/responses"],
   ["ai-gateway", GATEWAY_COMPAT],
@@ -118,6 +123,8 @@ const routes: readonly (readonly [ProviderRoute, string])[] = [
     "site-domains",
     "https://api.cloudflare.com/client/v4/zones/zone1/custom_hostnames?hostname=www.example.com",
   ],
+  ["ai-gateway-rest", GATEWAY_REST],
+  ["ai-gateway-run", GATEWAY_RUN],
 ];
 
 it("attaches exactly the route's own credential and drops any a guest supplies", async () => {
@@ -176,9 +183,25 @@ it("attaches exactly the route's own credential and drops any a guest supplies",
   );
 });
 
+it("names Fungi's gateway on a REST call, whichever one the caller names", async () => {
+  const { seen, fetch } = upstream();
+  await createProviderEgress(env, { fetch }).fetch(
+    "ai-gateway-rest",
+    GATEWAY_REST,
+    { headers: { "cf-aig-gateway-id": "another" } },
+  );
+  expect(seen[0]?.headers.get("authorization")).toBe(`Bearer ${GATEWAY}`);
+  expect(seen[0]?.headers.get("cf-aig-gateway-id")).toBe("gw1");
+  expect(seen[0]?.headers.has("cf-aig-authorization")).toBe(false);
+});
+
 it("keeps gateway metadata while refusing every caller payload-log override", async () => {
   for (const [route, url] of routes.filter(
-    ([route]) => route === "ai-gateway" || route === "parallel",
+    ([route]) =>
+      route === "ai-gateway" ||
+      route === "ai-gateway-rest" ||
+      route === "ai-gateway-run" ||
+      route === "parallel",
   )) {
     for (const value of [undefined, "true", "false", "true, false"]) {
       const { seen, fetch } = upstream();
@@ -216,6 +239,15 @@ it("refuses a destination outside the route before the key leaves Veil", async (
     ],
     ["parallel", "https://api.parallel.ai/v1/search"],
     ["parallel", "https://evil.example/v1/search"],
+    ["ai-gateway-rest", "https://api.cloudflare.com/client/v4/user/tokens"],
+    [
+      "ai-gateway-rest",
+      "https://api.cloudflare.com/client/v4/accounts/other/ai/v1/chat/completions",
+    ],
+    [
+      "ai-gateway-rest",
+      "https://api.cloudflare.com/client/v4/accounts/acct1/ai/run/x",
+    ],
     ["ai-gateway-logs", "https://api.cloudflare.com/client/v4/user/tokens"],
     [
       "ai-gateway-logs",

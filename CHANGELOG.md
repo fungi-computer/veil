@@ -1,5 +1,19 @@
 # @fungi.computer/veil
 
+## 0.17.0
+
+### Minor Changes
+
+- Changes since 0.16.1:
+
+  - fix(darkroom): send flux 2 pictures through the gateway as a form
+  - feat(hub): send the REST-only models through Cloudflare's REST API
+
+### Patch Changes
+
+- @fungi.computer/forage@0.10.1
+  - @fungi.computer/mycelium@0.6.41
+
 ## 0.16.1
 
 ### Patch Changes
