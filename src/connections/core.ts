@@ -16,6 +16,7 @@ import {
   usageEventSchema,
   identifier,
   toolsSchema,
+  connectionResponseMs,
   type CallInput,
   type ConnectionDraft,
   type Tools,
@@ -59,6 +60,8 @@ import {
 import { createOAuthFlow, type OAuthStore } from "./oauth-flow.js";
 import { listMcpTools } from "./discover.js";
 import { migrateToolEffects } from "./migrations/002-tool-effects.js";
+import { migrateConfirmedReads } from "./migrations/003-confirmed-reads.js";
+import { boundedResponse } from "./response.js";
 import { migrateSubjectGrants } from "./migrations/001-subject-grants.js";
 
 const grantRow = Schema.Struct({
@@ -82,6 +85,9 @@ const receiptRow = Schema.Struct({
   ),
 });
 
+/** How one send's answer is bounded, known only once the request is MCP. */
+type AnswerLimit = { apply?: (response: Response) => Response };
+
 /** One owner's connections: attempts, connections, grants, receipts and cleanup in its SQLite. */
 export function createConnections(options: ConnectionsOptions) {
   const ownerId = decode(identifier, options.ownerId);
@@ -90,6 +96,9 @@ export function createConnections(options: ConnectionsOptions) {
   const transactionSync = <A>(body: () => A) =>
     options.store.transactionSync(body);
   const policy = createPublicEgressPolicy(options.egressPolicy);
+  /** Whether this subject's sends may only read. The owner's own never are. */
+  const onlyReads = (subject: ConnectionSubject | null) =>
+    options.agentWrites === "refused" && subject?.kind === "agent";
   migrateSubjectGrants(options.store);
   sql.exec(`
     CREATE TABLE IF NOT EXISTS veil_connection_attempts (
@@ -118,6 +127,7 @@ export function createConnections(options: ConnectionsOptions) {
     INSERT OR IGNORE INTO veil_connection_epoch VALUES (1, 1);`);
 
   migrateToolEffects(options.store);
+  migrateConfirmedReads(options.store);
 
   const rows = <S extends Schema.Decoder<unknown>>(
     schema: S,
@@ -135,6 +145,21 @@ export function createConnections(options: ConnectionsOptions) {
     if (!options.authorize(actor, purpose))
       throw new ConnectionsError("denied");
   };
+  /**
+   * What each tool counts as: reading only while the server labels it so and
+   * an admin confirmed it. Everything else is a write.
+   */
+  const effectsOf = (
+    row: ConnectionRow,
+  ): Readonly<Record<string, "read" | "write">> =>
+    Object.fromEntries(
+      Object.entries(row.toolEffects).map(([name, label]) => [
+        name,
+        label === "read" && row.confirmedReads.includes(name)
+          ? "read"
+          : "write",
+      ]),
+    );
   const connection = (id: string): ConnectionRow => {
     const row = rows(
       connectionRow,
@@ -358,7 +383,7 @@ export function createConnections(options: ConnectionsOptions) {
 
   const {
     cleanupPending,
-    cleanupRetryPending,
+    nextCleanupAt,
     sweep,
     enqueueLocator,
     enqueueCleanup,
@@ -373,6 +398,7 @@ export function createConnections(options: ConnectionsOptions) {
     transactionSync,
     rows,
     bump,
+    failed: options.cleanupFailed,
   });
 
   const fingerprint = (draft: ConnectionDraft) =>
@@ -502,6 +528,7 @@ export function createConnections(options: ConnectionsOptions) {
       };
       const stored: ConnectionRow = {
         toolEffects: {},
+        confirmedReads: [],
         id: connectionId,
         name: draft.name,
         credential: draft.credential,
@@ -716,12 +743,17 @@ export function createConnections(options: ConnectionsOptions) {
           throw new ConnectionsError("unsupported");
         if (row.state === "revoked") throw new ConnectionsError("revoked");
         if (
-          wanted.tools !== "all" &&
-          (Array.isArray(wanted.tools)
-            ? row.surface.kind !== "mcp" && wanted.tools.length === 0
-            : row.surface.kind !== "openapi")
+          Array.isArray(wanted.tools) &&
+          row.surface.kind !== "mcp" &&
+          wanted.tools.length === 0
         )
           throw new ConnectionsError("invalid_input");
+        if (
+          wanted.capability === "connector.call" &&
+          wanted.tools === "all" &&
+          onlyReads(wanted.subject)
+        )
+          throw new ConnectionsError("read_only");
         const tools = JSON.stringify(wanted.tools);
         const existing = grant(wanted.target.id, wanted.subject);
         // Creation retries may reuse a live grant, never restore an ungrant.
@@ -749,6 +781,31 @@ export function createConnections(options: ConnectionsOptions) {
         return { grantVersion: next };
       }),
     );
+
+  /**
+   * A read grant on an MCP server rests on the effects its tools declare, so
+   * they are listed (as the owner) before the grant is written.
+   */
+  const grantListed = (
+    actor: string,
+    input: GrantInput,
+    mode: "replace" | "initial" = "replace",
+  ) =>
+    Effect.gen(function* () {
+      const unlisted = yield* sync(() => {
+        authorize(actor, "manage");
+        const wanted = decode(grantInputSchema, input);
+        if (wanted.tools === "all" || Array.isArray(wanted.tools)) return null;
+        const row = connection(wanted.target.id);
+        return row.surface.kind === "mcp" &&
+          row.state === "active" &&
+          Object.keys(row.toolEffects).length === 0
+          ? row.id
+          : null;
+      });
+      if (unlisted !== null) yield* tools(actor, unlisted);
+      return yield* grantTo(actor, input, mode);
+    });
 
   const ungrant = (actor: string, input: Omit<GrantInput, "tools">) =>
     sync(() => {
@@ -832,7 +889,7 @@ export function createConnections(options: ConnectionsOptions) {
       for (const { g, row } of stored.granted) {
         let readTools: readonly string[] =
           row.surface.kind === "mcp"
-            ? Object.entries(row.toolEffects)
+            ? Object.entries(effectsOf(row))
                 .filter(
                   ([name, effect]) =>
                     effect === "read" && admits(g.tools, { name, effect }),
@@ -840,6 +897,7 @@ export function createConnections(options: ConnectionsOptions) {
                 .map(([name]) => name)
             : [];
         let surface: SurfaceView = { kind: "mcp", url: row.surface.url };
+        let offered = g.tools;
         if (row.surface.kind === "http") {
           if (row.surface.destinations === undefined)
             return yield* Effect.fail(new ConnectionsError("invalid_input"));
@@ -847,6 +905,15 @@ export function createConnections(options: ConnectionsOptions) {
         }
         if (row.surface.kind === "openapi") {
           const decoded = yield* io(() => decodeTable(row.surface.table));
+          if (onlyReads(subject))
+            offered = Array.isArray(g.tools)
+              ? decoded.operations
+                  .filter(
+                    (operation) =>
+                      operation.effect === "read" && admits(g.tools, operation),
+                  )
+                  .map((operation) => operation.name)
+              : { effect: "read" };
           readTools = decoded.operations
             .filter(
               (operation) =>
@@ -864,7 +931,7 @@ export function createConnections(options: ConnectionsOptions) {
           connectionId: row.id,
           name: row.name,
           surface,
-          tools: g.tools,
+          tools: offered,
           readTools,
           version: row.version,
           authorityVersion: row.authorityVersion,
@@ -965,6 +1032,7 @@ export function createConnections(options: ConnectionsOptions) {
     prepare: (
       row: ConnectionRow,
       tools: Tools,
+      subject: ConnectionSubject | null,
     ) => Effect.Effect<
       Readonly<{
         request: Request;
@@ -980,7 +1048,7 @@ export function createConnections(options: ConnectionsOptions) {
   ) =>
     Effect.gen(function* () {
       const { row, tools, grantor, subject } = yield* sync(admit);
-      const { request, operation } = yield* prepare(row, tools);
+      const { request, operation } = yield* prepare(row, tools, subject);
       const verdict = options.check;
       if (
         verdict !== undefined &&
@@ -1008,7 +1076,7 @@ export function createConnections(options: ConnectionsOptions) {
       if (beforeSend !== undefined) yield* sync(beforeSend);
       const response = yield* (
         row.credential.kind === "oauth"
-          ? oauthFlow.send(row, request)
+          ? oauthFlow.send(row, request, observer)
           : options.custody.inject(
               address(row),
               row.locator ?? "",
@@ -1107,6 +1175,8 @@ export function createConnections(options: ConnectionsOptions) {
       Effect.gen(function* () {
         let phase: "grant" | "destination" | "upstream" = "grant";
         let status: number | null = null;
+        // Set for an MCP request: its answer must finish inside this.
+        const limit: AnswerLimit = {};
         const observed =
           usage === undefined
             ? null
@@ -1133,7 +1203,7 @@ export function createConnections(options: ConnectionsOptions) {
         };
         const result = yield* deliver(
           admit,
-          (row, tools) => {
+          (row, tools, subject) => {
             phase = "destination";
             const { kind, url } = row.surface;
             return kind === "openapi"
@@ -1149,13 +1219,35 @@ export function createConnections(options: ConnectionsOptions) {
                   const admittedRequest = await admitRequest(
                     kind === "http"
                       ? { kind, destinations: row.surface.destinations ?? [] }
-                      : { kind, url },
+                      : {
+                          kind,
+                          url,
+                          effects: async () =>
+                            effectsOf(
+                              await Effect.runPromise(relisted(admit, row)),
+                            ),
+                          readOnly: onlyReads(subject),
+                        },
                     tools,
                     request,
                     policy,
                   );
                   phase = "grant";
-                  return admittedRequest;
+                  if (kind !== "mcp") return admittedRequest;
+                  const deadline = new AbortController();
+                  const timer = setTimeout(() => {
+                    deadline.abort();
+                  }, connectionResponseMs);
+                  limit.apply = (answer) =>
+                    boundedResponse(answer, deadline.signal, () => {
+                      clearTimeout(timer);
+                    });
+                  return new Request(admittedRequest, {
+                    signal: AbortSignal.any([
+                      admittedRequest.signal,
+                      deadline.signal,
+                    ]),
+                  });
                 }).pipe(
                   Effect.map((request) => ({ request, operation: null })),
                 );
@@ -1196,7 +1288,7 @@ export function createConnections(options: ConnectionsOptions) {
           yield* io(() => response.body?.cancel() ?? Promise.resolve());
           return yield* Effect.fail(audited.failure);
         }
-        return response;
+        return limit.apply?.(response) ?? response;
       }),
     );
   const egress = (
@@ -1242,7 +1334,7 @@ export function createConnections(options: ConnectionsOptions) {
       };
       const delivered = yield* deliver(
         admit,
-        (row, tools) =>
+        (row, tools, subject) =>
           Effect.gen(function* () {
             if (row.surface.kind !== "openapi")
               return yield* Effect.fail(new ConnectionsError("unsupported"));
@@ -1250,8 +1342,20 @@ export function createConnections(options: ConnectionsOptions) {
             chosen = table.operations.find(
               (candidate) => candidate.name === wanted.operation,
             );
-            if (chosen === undefined || !admits(tools, chosen))
+            if (chosen === undefined)
               return yield* Effect.fail(new ConnectionsError("denied"));
+            if (
+              !admits(tools, chosen) ||
+              (chosen.effect === "write" && onlyReads(subject))
+            )
+              return yield* Effect.fail(
+                new ConnectionsError(
+                  onlyReads(subject) ||
+                    (tools !== "all" && !Array.isArray(tools))
+                    ? "read_only"
+                    : "denied",
+                ),
+              );
             const picked = chosen;
             const request = yield* io(() =>
               operationRequest(row.surface.url, picked, wanted.input),
@@ -1353,6 +1457,59 @@ export function createConnections(options: ConnectionsOptions) {
     (actor: string, connectionId: string): NarrowFetch =>
     (target, init) =>
       fetchThrough(() => ownerAdmit(actor, connectionId, null), target, init);
+  /**
+   * Store what an MCP server says of its tools now. A confirmation lasts only
+   * while its tool is listed and labelled as reading.
+   */
+  const recordListing = (
+    listedFrom: ConnectionRow,
+    listed: Awaited<ReturnType<typeof listMcpTools>>,
+    announce: boolean,
+  ) =>
+    transactionSync(() => {
+      const current = connection(listedFrom.id);
+      // Discovery is asynchronous: do not publish a result after authority changed.
+      if (
+        !sendable(current) ||
+        current.authorityVersion !== listedFrom.authorityVersion ||
+        current.version !== listedFrom.version
+      )
+        throw new ConnectionsError("revoked");
+      const labels = Object.fromEntries(
+        listed.map((tool) => [tool.name, tool.effect]),
+      );
+      const confirmed = current.confirmedReads.filter(
+        (name) => Object.hasOwn(labels, name) && labels[name] === "read",
+      );
+      const changed =
+        JSON.stringify(labels) !== JSON.stringify(current.toolEffects) ||
+        confirmed.length !== current.confirmedReads.length;
+      if (changed)
+        sql.exec(
+          "UPDATE veil_connections SET toolEffects = ?, confirmedReads = ? WHERE id = ?",
+          JSON.stringify(labels),
+          JSON.stringify(confirmed),
+          listedFrom.id,
+        );
+      if (changed || announce) bump();
+      return connection(listedFrom.id);
+    });
+  /**
+   * The server is asked again before an Agent's read is sent, so a label it
+   * withdrew or a tool it changed stops counting at once.
+   */
+  const relisted = (
+    admit: () => ReturnType<typeof admitted>,
+    row: ConnectionRow,
+  ) =>
+    Effect.gen(function* () {
+      const listed = yield* io(() =>
+        listMcpTools(row.surface.url, (target, init) =>
+          fetchThrough(admit, target, init),
+        ),
+      );
+      return yield* sync(() => recordListing(row, listed, false));
+    });
   /** The tools an MCP connection offers, listed by its owner. */
   const tools = (actor: string, connectionId: string) =>
     Effect.gen(function* () {
@@ -1366,40 +1523,64 @@ export function createConnections(options: ConnectionsOptions) {
         listMcpTools(row.surface.url, ownerFetch(actor, connectionId)),
       );
       yield* sync(() => {
+        authorize(actor, "manage");
+        recordListing(row, listed, true);
+      });
+      return listed.map((tool) => tool.name);
+    });
+
+  /** Each tool with the server's label and whether an admin confirmed it. */
+  const toolReview = (actor: string, connectionId: string) =>
+    Effect.gen(function* () {
+      const names = yield* tools(actor, connectionId);
+      return yield* sync(() => {
+        const row = connection(connectionId);
+        const effects = effectsOf(row);
+        return names.map((name) => ({
+          name,
+          suggested: row.toolEffects[name] ?? ("write" as const),
+          confirmed: effects[name] === "read",
+        }));
+      });
+    });
+
+  /**
+   * An admin says which tools count as reading. Only a tool the server labels
+   * as reading can be confirmed, as the server lists it now.
+   */
+  const confirmReads = (
+    actor: string,
+    connectionId: string,
+    names: readonly string[],
+  ) =>
+    Effect.gen(function* () {
+      yield* tools(actor, connectionId);
+      yield* sync(() => {
         transactionSync(() => {
-          // Discovery is asynchronous: do not publish a result after authority changed.
           authorize(actor, "manage");
-          const current = connection(connectionId);
-          if (
-            current.state !== "active" ||
-            current.authorityVersion !== row.authorityVersion ||
-            current.version !== row.version
-          )
-            throw new ConnectionsError("revoked");
+          const row = connection(connectionId);
+          if (names.some((name) => row.toolEffects[name] !== "read"))
+            throw new ConnectionsError("invalid_input");
           sql.exec(
-            "UPDATE veil_connections SET toolEffects = ? WHERE id = ?",
-            JSON.stringify(
-              Object.fromEntries(
-                listed.map((tool) => [tool.name, tool.effect]),
-              ),
-            ),
+            "UPDATE veil_connections SET confirmedReads = ? WHERE id = ?",
+            JSON.stringify([...new Set(names)]),
             connectionId,
           );
           bump();
         });
       });
-      return listed.map((tool) => tool.name);
     });
 
   /** Owner-side effect authority. Missing names and unlisted MCP tools are writes. */
   const effectOf = (connectionId: string, toolName: string) =>
     Effect.gen(function* () {
       const row = yield* sync(() => connection(connectionId));
-      if (row.surface.kind === "mcp")
-        return Object.hasOwn(row.toolEffects, toolName) &&
-          row.toolEffects[toolName] === "read"
+      if (row.surface.kind === "mcp") {
+        const effects = effectsOf(row);
+        return Object.hasOwn(effects, toolName) && effects[toolName] === "read"
           ? ("read" as const)
           : ("write" as const);
+      }
       if (row.surface.kind === "openapi") {
         const decoded = yield* io(() => decodeTable(row.surface.table));
         return (
@@ -1479,6 +1660,12 @@ export function createConnections(options: ConnectionsOptions) {
                   version,
                   row.id,
                 );
+                // Another address is another server: nothing confirmed carries over.
+                if (current.surface.url !== next.baseUrl)
+                  sql.exec(
+                    "UPDATE veil_connections SET toolEffects = '{}', confirmedReads = '[]' WHERE id = ?",
+                    row.id,
+                  );
                 if (input.secret !== undefined && row.locator !== null)
                   enqueueLocator(row.id, row.locator, row.credential);
                 sql.exec(
@@ -1502,7 +1689,7 @@ export function createConnections(options: ConnectionsOptions) {
   return {
     begin,
     complete: oauthFlow.complete,
-    grant: grantTo,
+    grant: grantListed,
     ungrant,
     revoke,
     projection,
@@ -1512,11 +1699,13 @@ export function createConnections(options: ConnectionsOptions) {
     call,
     ownerCall,
     tools,
+    toolReview,
+    confirmReads,
     effectOf,
     operations,
     update,
     sweep,
     cleanupPending,
-    cleanupRetryPending,
+    nextCleanupAt,
   };
 }

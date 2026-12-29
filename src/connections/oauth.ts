@@ -191,6 +191,35 @@ export type OAuthStart = Readonly<{
   fetch: FetchLike;
 }>;
 
+/**
+ * The refusal a failed start stands for, or null when it is not the service
+ * saying no. No cause is kept: the SDK's error carries the service's own text.
+ */
+function signInRefusal(
+  sdk: typeof import("@modelcontextprotocol/client"),
+  cause: unknown,
+): ConnectionsError | null {
+  if (cause instanceof sdk.RegistrationRejectedError) {
+    const { status } = cause;
+    return new ConnectionsError(
+      status === 429
+        ? "signup_limited"
+        : status >= 500
+          ? "signup_failed"
+          : status === 404 || status === 405
+            ? "signup_unsupported"
+            : "signup_refused",
+    );
+  }
+  // The SDK gives these two no class of their own.
+  const said = cause instanceof Error ? cause.message : "";
+  if (said.includes("does not support dynamic client registration"))
+    return new ConnectionsError("signup_unsupported");
+  return said.startsWith("Incompatible auth server:")
+    ? new ConnectionsError("signin_unsupported")
+    : null;
+}
+
 /** Discovery, registration and PKCE through the SDK; returns the redirect and the sealed attempt. */
 export async function startAuthorization(input: OAuthStart): Promise<{
   authorizeUrl: string;
@@ -211,10 +240,14 @@ export async function startAuthorization(input: OAuthStart): Promise<{
     captured,
   );
   const sdk = await import("@modelcontextprotocol/client");
-  const result = await sdk.auth(
-    flow,
-    authOptions(input.serverUrl, input.fetch, { scope: input.scope }),
-  );
+  const result = await sdk
+    .auth(
+      flow,
+      authOptions(input.serverUrl, input.fetch, { scope: input.scope }),
+    )
+    .catch((cause: unknown) => {
+      throw signInRefusal(sdk, cause) ?? cause;
+    });
   if (
     result !== "REDIRECT" ||
     captured.authorizeUrl === undefined ||

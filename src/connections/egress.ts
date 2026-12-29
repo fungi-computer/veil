@@ -37,7 +37,15 @@ const toolCall = Schema.decodeUnknownSync(
 );
 
 export type Endpoint =
-  | Readonly<{ kind: "mcp" | "openapi"; url: string }>
+  | Readonly<{
+      kind: "mcp";
+      url: string;
+      /** Each tool's effect as it stands now, asked of the server again. */
+      effects: () => Promise<Readonly<Record<string, "read" | "write">>>;
+      /** This send may only read, whatever its grant names. */
+      readOnly: boolean;
+    }>
+  | Readonly<{ kind: "openapi"; url: string }>
   | Readonly<{ kind: "http"; destinations: HttpDestinations }>;
 
 /** URL and ipaddr own parsing. These refinements admit only canonical exact DNS hosts. */
@@ -142,23 +150,34 @@ export async function admitRequest(
       redirect: request.redirect,
       signal: request.signal,
     });
-  const bytes = await boundedBytes(request);
-  if (endpoint.kind === "mcp" && Array.isArray(tools)) {
+  let bytes = await boundedBytes(request);
+  if (endpoint.kind === "mcp" && (tools !== "all" || endpoint.readOnly)) {
     let name: string | null = null;
     // The SDK stays out of startup: it loads when a listed MCP grant first meets a body.
-    const { isJSONRPCRequest, parseJSONRPCMessage } =
+    const { parseJSONRPCMessage } =
       await import("@modelcontextprotocol/client");
     try {
-      const message = parseJSONRPCMessage(
-        jsonValue(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
+      const value = jsonValue(
+        new TextDecoder("utf-8", { fatal: true }).decode(bytes),
       );
-      if (isJSONRPCRequest(message) && message.method === "tools/call")
+      const message = parseJSONRPCMessage(value);
+      if ("method" in message && message.method === "tools/call")
         name = toolCall(message.params).name;
+      // Send what was judged: a repeated key can't say something else there.
+      bytes = new TextEncoder().encode(JSON.stringify(value));
+      headers.delete("content-length");
     } catch (cause) {
       throw new ConnectionsError("denied", { cause });
     }
-    if (name !== null && !tools.includes(name))
-      throw new ConnectionsError("denied");
+    if (name !== null) {
+      if (Array.isArray(tools) && !tools.includes(name))
+        throw new ConnectionsError("denied");
+      if (endpoint.readOnly || !Array.isArray(tools)) {
+        const effects = await endpoint.effects();
+        if (!Object.hasOwn(effects, name) || effects[name] !== "read")
+          throw new ConnectionsError("read_only");
+      }
+    }
   }
   return new Request(request.url, {
     method: request.method,

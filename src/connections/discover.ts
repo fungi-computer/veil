@@ -2,7 +2,10 @@ import type { NarrowFetch } from "./contract.js";
 
 const toolLimit = 1_024;
 
-/** The tools and conservative effects an MCP server offers, listed with the maintained SDK client. */
+/**
+ * The tools an MCP server offers, with what it says each one does, listed with
+ * the maintained SDK client. Its word is a suggestion, never authority.
+ */
 export async function listMcpTools(
   url: string,
   fetch: NarrowFetch,
@@ -22,16 +25,16 @@ export async function listMcpTools(
       const page = await client.listTools(
         cursor === undefined ? undefined : { cursor },
       );
-      tools.push(
-        ...page.tools.map((tool) => ({
-          name: tool.name,
-          effect:
-            tool.annotations?.readOnlyHint === true &&
-            tool.annotations.destructiveHint !== true
-              ? ("read" as const)
-              : ("write" as const),
-        })),
-      );
+      for (const tool of page.tools) {
+        const reads =
+          tool.annotations?.readOnlyHint === true &&
+          tool.annotations.destructiveHint !== true;
+        const listed = tools.find((entry) => entry.name === tool.name);
+        // One name offered twice reads only if both say so.
+        if (listed === undefined)
+          tools.push({ name: tool.name, effect: reads ? "read" : "write" });
+        else if (!reads) listed.effect = "write";
+      }
       cursor = page.nextCursor;
     } while (cursor !== undefined && tools.length < toolLimit);
     return tools.slice(0, toolLimit);

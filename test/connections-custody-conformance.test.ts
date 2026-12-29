@@ -3,7 +3,6 @@ import { z } from "zod";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createSealedCustody,
-  createSharedCustody,
   type ConnectionsError,
   type CustodyAdapter,
   type CustodyAddress,
@@ -243,30 +242,38 @@ it.each([
 );
 
 it.each([
-  ["static", "custodian"],
-  ["oauth", "sealed"],
-  ["none", "sealed"],
+  ["a static key under the connection's own id", "static", "conn-1", "held"],
+  ["a static key under a vault id", "static", "cred-1", "sealed"],
+  ["a sign-in's tokens", "oauth", "cred-2", "sealed"],
+  ["a held key that was cleared first", "none", "conn-1", "held"],
 ] as const)(
-  "beside a custodian, a %s credential is held by the %s store",
-  async (kind, holder) => {
-    const held = (name: string): CustodyAdapter => ({
-      put: () => Effect.succeed(name),
-      inject: () => Effect.succeed(new Response(name)),
-      remove: () => Effect.succeed("deleted"),
-    });
-    const shared = createSharedCustody({
-      custodian: held("custodian"),
-      sealed: held("sealed"),
+  "%s is deleted from the %s store",
+  async (_name, kind, locator, store) => {
+    const removed: string[] = [];
+    const custody = createSealedCustody({
+      vault: {
+        put: () => Promise.reject(new Error("unused")),
+        withSecret: () => Promise.reject(new Error("unused")),
+        remove: () => {
+          removed.push("sealed");
+          return Promise.resolve("deleted");
+        },
+      },
+      send: () => Promise.reject(new Error("unused")),
+      held: {
+        read: () => Promise.reject(new Error("unused")),
+        remove: () => {
+          removed.push("held");
+          return Promise.resolve("deleted");
+        },
+      },
     });
     const at: CustodyAddress = {
       ...address,
       credential: kind === "static" ? { kind, placement: "bearer" } : { kind },
     };
-    expect(await run(shared.put(at, secret))).toBe(holder);
-    const sent = await run(
-      shared.inject(at, "held", new Request("https://api.example.com/")),
-    );
-    expect(await sent.text()).toBe(holder);
+    await run(custody.remove(at, locator));
+    expect(removed).toEqual([store]);
   },
 );
 

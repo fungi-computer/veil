@@ -5,6 +5,8 @@ import type { PublicEgressPolicy } from "../public-egress-policy.js";
 export type ConnectionsRefusal =
   | "invalid_input"
   | "denied"
+  /** The grant admits reads only, and this would change something. */
+  | "read_only"
   /** Whoever gave this grant may no longer give it; someone else has to. */
   | "grantor_lost_authority"
   | "revoked"
@@ -18,7 +20,28 @@ export type ConnectionsRefusal =
   | "rate_limited"
   | "unavailable"
   /** A changing request was sent, but its result cannot establish whether it ran. */
-  | "outcome_unknown";
+  | "outcome_unknown"
+  | SignInRefusal;
+
+/**
+ * Why a service would not let us sign up to it, said for the person adding it.
+ * Its own words never travel.
+ */
+export const signInRefusals = {
+  signup_refused:
+    "This service refused automatic sign-up. Create an app on its side and enter its client ID, or connect with an API key.",
+  signup_unsupported:
+    "This service does not accept automatic sign-up. Create an app on its side and enter its client ID, or connect with an API key.",
+  signin_unsupported:
+    "This service's sign-in is a kind that can't be used from here. Connect with an API key from the service instead.",
+  signup_limited:
+    "This service is limiting new sign-ups right now. Wait a few minutes and try again.",
+  signup_failed:
+    "This service failed during sign-up. Try again later, or connect with an API key.",
+} as const;
+export type SignInRefusal = keyof typeof signInRefusals;
+export const isSignInRefusal = (code: string): code is SignInRefusal =>
+  Object.hasOwn(signInRefusals, code);
 
 /** Fixed codes only: upstream bodies, URLs and credential bytes never enter errors. */
 export class ConnectionsError extends Error {
@@ -30,7 +53,11 @@ export class ConnectionsError extends Error {
     super(
       code === "outcome_unknown"
         ? "This change may have gone through. Check the connected service before trying it again."
-        : code,
+        : code === "read_only"
+          ? "This connection is read-only for now"
+          : isSignInRefusal(code)
+            ? signInRefusals[code]
+            : code,
       options,
     );
   }
@@ -40,6 +67,10 @@ export class ConnectionsError extends Error {
 export const attemptTtlMs = 10 * 60 * 1000;
 /** The largest request body a subject's send may carry. */
 export const connectionBodyLimit = 256 * 1024;
+/** The most a connected service may answer with. */
+export const connectionResponseLimit = 4 * 1024 * 1024;
+/** How long an MCP server may take to finish one answer. */
+export const connectionResponseMs = 60_000;
 
 export const identifier = Schema.String.pipe(
   Schema.check(Schema.isPattern(/^[A-Za-z0-9_.:-]{1,128}$/u)),
@@ -130,7 +161,7 @@ export type SurfaceView =
 
 export const toolsSchema = Schema.Union([
   Schema.Literal("all"),
-  /** OpenAPI only: every operation whose stored effect is `read`. */
+  /** Every operation or MCP tool whose stored effect is `read`; unknown is a write. */
   Schema.Struct({ effect: Schema.Literal("read") }),
   Schema.Array(
     Schema.String.pipe(
@@ -291,8 +322,14 @@ export type CustodyObserver = Readonly<{
   /** The response carried the placed value, at most once per send. */
   echoed: () => void;
 }>;
+/** Pasted keys an earlier release stored outside this host: read them, or delete them. */
+export type HeldKeys = Readonly<{
+  read: (locator: string) => Promise<string>;
+  remove: (locator: string) => Promise<"deleted" | "absent">;
+}>;
+
 /**
- * Owner-side credential custody. `sealed` stores ciphertext, `nango` a locator.
+ * Owner-side credential custody: ciphertext at rest, named by a locator.
  * Only `inject` ever opens a credential, and it sends the request itself.
  */
 export type CustodyAdapter = Readonly<{
@@ -388,6 +425,18 @@ export type ConnectionsOptions = Readonly<{
         providers?: Readonly<Record<string, StaticOAuthProvider>>;
       }>
     | undefined;
+  /**
+   * `refused`: no Agent writes through a connection, whatever its grant says.
+   * For a host that cannot yet put a write in front of a person.
+   */
+  agentWrites?: "refused" | undefined;
+  /**
+   * A stored credential could not be deleted. It is tried again later, so a
+   * host records this where an alert can see it.
+   */
+  cleanupFailed?: (
+    failure: Readonly<{ connectionId: string; attempts: number }>,
+  ) => void;
   clock: () => number;
   ids: () => string;
 }>;
@@ -400,7 +449,7 @@ export type ConnectionProjection = Readonly<{
     name: string;
     surface: SurfaceView;
     tools: Tools;
-    /** Granted tools whose owner-stored effect is read; never a live advertisement. */
+    /** Granted tools that count as reading, as stored by the owner; never a live advertisement. */
     readTools: readonly string[];
     /** Bumped by every `update`. */
     version: number;

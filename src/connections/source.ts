@@ -64,10 +64,19 @@ export function connectionsSource(input: {
             connectionId: connection.connectionId,
             grantVersion: connection.grantVersion,
           };
+          const withheld = decoded.operations.some(
+            (operation) =>
+              operation.effect === "write" &&
+              !admits(connection.tools, operation),
+          );
           const connectorModule = Mycelium.module({
             id: `connector:${connection.connectionId}`,
             name: connection.name,
-            description: `Third-party connector: ${connection.name}`,
+            description:
+              // The writes are not offered at all: say why they are missing.
+              withheld && !Array.isArray(connection.tools)
+                ? `Third-party connector: ${connection.name}. This connection is read-only for now.`
+                : `Third-party connector: ${connection.name}`,
             operations: Object.fromEntries(
               decoded.operations
                 .filter((operation) => admits(connection.tools, operation))

@@ -329,7 +329,7 @@ describe("connection records", () => {
       await code(
         h.connections.call({ kind: "agent", id: "agent-a" }, ref(1), write),
       ),
-    ).toBe("denied");
+    ).toBe("read_only");
     expect(h.sent).toHaveLength(1);
     // Raw egress knows no operations or effects, so no grant may use it.
     const raw = h.connections.egress({ kind: "agent", id: "agent-a" }, ref(1));
@@ -378,28 +378,6 @@ describe("connection records", () => {
       )(new Request(`${base}/pets/2`, { redirect: "manual" })),
     ).rejects.toMatchObject({ code: "denied" });
     expect(h.sent).toHaveLength(sentBefore);
-    // An effect grant means nothing on an MCP surface.
-    await expect(
-      h
-        .run(
-          h.connections.begin("owner", {
-            requestId: "m",
-            name: "mcp",
-            surface: { kind: "mcp", url: "https://mcp.example.com/mcp" },
-            credential: { kind: "none" },
-          }),
-        )
-        .then(({ connectionId: id }) =>
-          h.run(
-            h.connections.grant("owner", {
-              target: { kind: "connection", id: id },
-              subject: { kind: "agent", id: "agent-a" },
-              capability: "connector.call",
-              tools: { effect: "read" },
-            }),
-          ),
-        ),
-    ).rejects.toMatchObject({ code: "invalid_input" });
   });
 
   it("asks the host before every send and honours its refusal", async () => {
@@ -838,6 +816,23 @@ describe("connection records", () => {
         "t3",
         "t4",
       ]);
+      // The server's label is a suggestion until an admin confirms it.
+      expect(await reads()).toEqual([]);
+      expect(
+        await h.run(h.connections.toolReview("owner", connectionId)),
+      ).toEqual([
+        { name: "t1", suggested: "read", confirmed: false },
+        { name: "t2", suggested: "write", confirmed: false },
+        { name: "t3", suggested: "write", confirmed: false },
+        { name: "t4", suggested: "write", confirmed: false },
+      ]);
+      expect(
+        await code(h.connections.confirmReads("owner", connectionId, ["t2"])),
+      ).toBe("invalid_input");
+      expect(
+        await code(h.connections.confirmReads("stranger", connectionId, [])),
+      ).toBe("denied");
+      await h.run(h.connections.confirmReads("owner", connectionId, ["t1"]));
       expect(await reads()).toEqual(["t1"]);
       const reopened = createConnections({
         ownerId: "owner-1",
@@ -883,6 +878,11 @@ describe("connection records", () => {
         "write",
       );
       await h.run(h.connections.tools("owner", connectionId));
+      // A changed label starts unconfirmed.
+      expect(await reads()).toEqual(["t1"]);
+      await h.run(
+        h.connections.confirmReads("owner", connectionId, ["t1", "t3"]),
+      );
       expect(await reads()).toEqual(["t1", "t3"]);
       expect(
         (await h.run(h.connections.projection(subject))).revision,
@@ -897,6 +897,10 @@ describe("connection records", () => {
       t3Read = false;
       await h.run(h.connections.tools("owner", connectionId));
       await grant("all");
+      expect(await reads()).toEqual(["t1"]);
+      // Labelled again is not confirmed again.
+      t3Read = true;
+      await h.run(h.connections.tools("owner", connectionId));
       expect(await reads()).toEqual(["t1"]);
     } finally {
       h.database.close();

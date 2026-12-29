@@ -80,6 +80,11 @@ Effect containing `"read"` or `"write"`, using that snapshot for MCP and the
 stored operation table for OpenAPI; unknown names are writes. Agent projections
 include `readTools`, narrowed to the grant. These effects do not grant access.
 
+A grant of `{ effect: "read" }` admits only those reads, on MCP as on OpenAPI;
+granting one on a server never listed lists it first. A host that cannot yet put
+a write in front of a person passes `agentWrites: "refused"`: no Agent writes
+then, whatever its grant says, and the refusal is `read_only`.
+
 The host runs every sign-in: its state and PKCE verifier are bound to the member
 who began it, and it completes only in that member's own session. A custodian
 runs none, so no returning link of another service can finish one here. GitHub
@@ -100,6 +105,12 @@ asks GitHub again whether the same account still has the repository; the Hub
 does so before a token reaches a request. The Hub places that token on a request
 to `github.com` and nowhere else.
 
+## Pasted keys in Nango
+
+A Hub seals every pasted credential. An earlier release stored some in Nango:
+`createNangoHeldKeys` reads and deletes those, and the host sends the request
+itself, never through Nango's proxy.
+
 ## Nango adapter
 
 `createNangoCustody` takes a Nango server origin, an API key and one API-key
@@ -111,9 +122,11 @@ must report unavailable instead of substituting fake custody.
 
 `inject` sends through Nango's proxy, which attaches the credential; the pinned
 deletion endpoint returns `200 {success:true}` after deletion and
-`400 {error:{code:"unknown_connection"}}` when the connection is absent, and
-only those settle cleanup. A service's own refusal, a `404` included, comes back
-unchanged. For a connection it cannot use, the pinned proxy answers `400`
+`400 {error:{code:"unknown_connection"}}` when the connection is absent. Those,
+and a `404` carrying Nango's `not_found` or `unknown_connection`, settle
+cleanup; nothing else does. A queued deletion whose locator a live connection
+still uses is dropped unsent. A service's own refusal, a `404` included, comes
+back unchanged. For a connection it cannot use, the pinned proxy answers `400`
 `server_error`. A service could send the same body, so the adapter then reads
 the connection from Nango: only `404` `not_found` makes it reconnect-required.
 That mark does not lock a pasted credential: each later call asks again, and the

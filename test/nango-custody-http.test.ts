@@ -93,6 +93,28 @@ it.each(doors)(
 );
 
 it.each(doors)(
+  "$name custody counts Nango's 404 for a connection as already deleted",
+  async ({ create }) => {
+    const custodian = create();
+    const remove = () => custodian.remove(new AbortController().signal);
+    for (const code of ["not_found", "unknown_connection"]) {
+      vi.stubGlobal("fetch", () =>
+        Promise.resolve(Response.json({ error: { code } }, { status: 404 })),
+      );
+      await expect(remove()).resolves.toBe("absent");
+    }
+    // A 404 that is not Nango's own word about the connection settles nothing.
+    for (const answer of [
+      () => new Response("no route", { status: 404 }),
+      () => Response.json({ error: { code: "other" } }, { status: 404 }),
+    ]) {
+      vi.stubGlobal("fetch", () => Promise.resolve(answer()));
+      await expect(remove()).rejects.toMatchObject({ code: "unavailable" });
+    }
+  },
+);
+
+it.each(doors)(
   "$name custody rejects malformed Nango responses",
   async ({ create }) => {
     const custodian = create();

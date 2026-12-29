@@ -23,7 +23,11 @@ type Wire = Readonly<{
  */
 function network(
   respond: (request: string, hostname: string) => string[],
-  options: Readonly<{ refuse?: (hostname: string) => boolean }> = {},
+  options: Readonly<{
+    refuse?: (hostname: string) => boolean;
+    /** The connection drops while the request is being written. */
+    cut?: boolean;
+  }> = {},
 ) {
   const connects: Wire["connects"] = [];
   const tlsNames: string[] = [];
@@ -68,6 +72,7 @@ function network(
       }),
       writable: new WritableStream<Uint8Array>({
         write: (bytes) => {
+          if (options.cut === true) throw new Error("cut");
           requests.push(decoder.decode(bytes));
           wrote();
         },
@@ -326,6 +331,13 @@ describe("public fetch door: one resolution, one pinned address", () => {
 });
 
 describe("public fetch door: one HTTP/1.1 response", () => {
+  it("says a request cut while it was being written may have left", async () => {
+    const net = network(() => [], { cut: true });
+    await expect(
+      door(net).request("http://cut.example.com/"),
+    ).rejects.toMatchObject({ code: "unavailable", stage: "send" });
+  });
+
   it("does not follow a redirect and hands back its Location", async () => {
     const net = network(() => [
       "HTTP/1.1 302 Found\r\nLocation: http://192.168.1.1/admin\r\nContent-Length: 0\r\n\r\n",

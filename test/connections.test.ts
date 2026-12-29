@@ -83,14 +83,19 @@ function harness(
   const database = new DatabaseSync(":memory:");
   const authority = new Set(["owner"]);
   let tick = 0;
+  const clock = { now: 1_000 };
+  const failures: { connectionId: string; attempts: number }[] = [];
   const fake = testCustody(upstream);
   const connections = createConnections({
     ownerId: "owner-1",
     store: fromNodeSqlite(database),
     custody: fake.custody,
     authorize: (actor) => authority.has(actor),
-    clock: () => 1_000,
+    clock: () => clock.now,
     ids: () => `id-${String((tick += 1))}`,
+    cleanupFailed: (failure) => {
+      failures.push(failure);
+    },
   });
   const run = <A>(effect: Effect.Effect<A, ConnectionsError>) =>
     Effect.runPromise(effect);
@@ -104,7 +109,16 @@ function harness(
         secret: marker,
       }),
     );
-  return { database, authority, connections, run, connect, ...fake };
+  return {
+    database,
+    authority,
+    clock,
+    failures,
+    connections,
+    run,
+    connect,
+    ...fake,
+  };
 }
 const code = (promise: Promise<unknown>) =>
   promise.then(
@@ -640,35 +654,29 @@ describe("connections core", () => {
     expect(await code(call(fetch, "t"))).toBe("revoked");
   });
 
-  it("retries custody cleanup a bounded number of times", async () => {
+  it("keeps retrying a failed secret deletion, backing off and saying so", async () => {
     const h = harness();
     const { connectionId } = await h.connect();
-    h.failRemoves(2);
+    h.failRemoves(8);
     await h.run(h.connections.revoke("owner", { connectionId }));
-    expect(h.removed).toEqual([]);
-    await h.run(h.connections.sweep());
-    expect(h.removed).toEqual([]);
-    await h.run(h.connections.sweep());
-    expect(h.removed).toEqual([`loc-${connectionId}`]);
-    expect(
-      h.database
-        .prepare("SELECT COUNT(*) AS n FROM veil_connection_cleanup")
-        .get(),
-    ).toEqual({ n: 0 });
-  });
-
-  it("keeps exhausted custody cleanup pending without retrying forever", async () => {
-    const h = harness();
-    const { connectionId } = await h.connect();
-    h.failRemoves(5);
-    await h.run(h.connections.revoke("owner", { connectionId }));
-    for (let attempt = 1; attempt < 5; attempt += 1)
+    for (let attempt = 2; attempt <= 8; attempt += 1) {
+      // Not due yet: nothing is tried.
       await h.run(h.connections.sweep());
-    expect(h.connections.cleanupPending()).toBe(1);
-    expect(h.connections.cleanupRetryPending()).toBe(0);
-    await h.run(h.connections.sweep());
+      expect(h.failures).toHaveLength(attempt - 1);
+      h.clock.now = h.connections.nextCleanupAt() ?? 0;
+      await h.run(h.connections.sweep());
+    }
+    expect(h.failures.map((failure) => failure.attempts)).toEqual([
+      1, 2, 3, 4, 5, 6, 7, 8,
+    ]);
     expect(h.secrets.size).toBe(1);
-    expect(h.removed).toEqual([]);
+    h.clock.now = h.connections.nextCleanupAt() ?? 0;
+    await h.run(h.connections.sweep());
+    // Removed means the secret is gone, not only the access.
+    expect(h.secrets.size).toBe(0);
+    expect(h.removed).toEqual([`loc-${connectionId}`]);
+    expect(h.connections.cleanupPending()).toBe(0);
+    expect(h.connections.nextCleanupAt()).toBeNull();
   });
 
   it("refuses management by an unauthorized actor", async () => {

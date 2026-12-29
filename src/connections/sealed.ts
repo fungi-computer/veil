@@ -9,6 +9,7 @@ import {
   type CustodyAdapter,
   type CustodyAddress,
   type CustodyObserver,
+  type HeldKeys,
   type Placement,
 } from "./contract.js";
 
@@ -65,6 +66,16 @@ const refusal = (cause: unknown) => {
   }
 };
 
+/** The secret values that go out with a request: what an echo would repeat. */
+function placed(credential: Credential, secret: string): string[] {
+  if (credential.kind !== "oauth") return [secret];
+  const bundle = Schema.decodeUnknownOption(oauthBundleJson)(secret);
+  if (bundle._tag === "None" || bundle.value.tokens === undefined)
+    throw new ConnectionsError("reconnect_required");
+  const { access_token: access, refresh_token: refresh } = bundle.value.tokens;
+  return refresh === undefined ? [access] : [access, refresh];
+}
+
 /** Attach the sealed secret the way the credential says. */
 function authorized(
   credential: Credential,
@@ -84,7 +95,7 @@ function authorized(
 const bodyFraming = new Set(["content-length", "content-encoding"]);
 
 /**
- * The upstream response with every echo of `secret` masked: in each encoding
+ * The upstream response with every echo of `secrets` masked: in each encoding
  * Veil's redactor registers, in headers (dropped) and across body chunks. The
  * body is read as Latin-1, one code unit per byte, so the bytes around a
  * masked value pass through unchanged. If the redactor cannot settle, the
@@ -92,10 +103,10 @@ const bodyFraming = new Set(["content-length", "content-encoding"]);
  */
 async function echoChecked(
   response: Response,
-  secret: string,
+  secrets: readonly string[],
   observer: CustodyObserver | undefined,
 ): Promise<Response> {
-  const redactor = createKnownValueRedactor([secret]);
+  const redactor = createKnownValueRedactor(secrets);
   let reported = false;
   const report = () => {
     if (reported) return;
@@ -142,31 +153,77 @@ async function echoChecked(
   });
 }
 
+/** How long a service may take over a pasted key's request. */
+const pastedKeySendMs = 60_000;
+/** A refusal from before anything was written to the service. */
+const unsent = Schema.decodeUnknownOption(
+  Schema.Struct({
+    name: Schema.Literal("PublicFetchError"),
+    stage: Schema.Literals(["address", "dns", "connect"]),
+  }),
+);
+
 /**
- * A custodian beside this host's own sign-ins. The host runs every sign-in, so
- * its tokens stay sealed here; only a pasted credential is the custodian's.
+ * Send a pasted key's request. A write that may have left may have run,
+ * whatever came back, so it is never reported as safe to repeat.
  */
-export function createSharedCustody(options: {
-  custodian: CustodyAdapter;
-  sealed: CustodyAdapter;
-}): CustodyAdapter {
-  const { custodian, sealed } = options;
-  const holder = ({ credential }: CustodyAddress) =>
-    credential.kind === "static" ? custodian : sealed;
-  const shared: CustodyAdapter = {
-    put: (address, secret) => holder(address).put(address, secret),
-    inject: (address, locator, request, observer) =>
-      holder(address).inject(address, locator, request, observer),
-    remove: (address, locator) => holder(address).remove(address, locator),
-  };
-  return sealed.open === undefined ? shared : { ...shared, open: sealed.open };
+async function sendPastedKey(
+  send: (request: Request, limitMs?: number) => Promise<Response>,
+  request: Request,
+  serverErrorsRefused: boolean,
+): Promise<Response> {
+  request.signal.throwIfAborted();
+  const write = !["GET", "HEAD", "OPTIONS"].includes(request.method);
+  let response: Response;
+  try {
+    response = await send(request, pastedKeySendMs);
+  } catch (cause) {
+    if (cause instanceof ConnectionsError) throw cause;
+    throw new ConnectionsError(
+      write && unsent(cause)._tag === "None"
+        ? "outcome_unknown"
+        : "unavailable",
+      { cause },
+    );
+  }
+  if (serverErrorsRefused && response.status >= 500) {
+    await response.body?.cancel();
+    throw new ConnectionsError(write ? "outcome_unknown" : "unavailable");
+  }
+  return response;
 }
 
 /** Default custody: a thin adapter over the shared credential store. `send` is the checked public transport. */
 export function createSealedCustody(options: {
   vault: CredentialVault;
-  send: (request: Request) => Promise<Response>;
+  send: (request: Request, limitMs?: number) => Promise<Response>;
+  held?: HeldKeys | undefined;
 }): CustodyAdapter {
+  const { held } = options;
+  /**
+   * An earlier release left some pasted keys with Nango, under the
+   * connection's own id; clearing one since changes its kind, not where it is.
+   */
+  const heldElsewhere = (address: CustodyAddress, locator: string) => {
+    if (locator !== address.connectionId) return undefined;
+    // Without Nango's settings the key can't be reached. Never call it gone:
+    // a removal has to stay queued until they are back.
+    if (held === undefined) throw new ConnectionsError("unavailable");
+    return held;
+  };
+  const withSecret = <T>(
+    address: CustodyAddress,
+    locator: string,
+    action: (secret: string) => Promise<T> | T,
+  ): Promise<T> => {
+    const holder =
+      address.credential.kind === "static"
+        ? heldElsewhere(address, locator)
+        : undefined;
+    return holder === undefined
+      ? options.vault.withSecret(locator, action)
+      : holder.read(locator).then(action);
+  };
   return {
     put: (address, secret) =>
       Effect.tryPromise({
@@ -188,25 +245,39 @@ export function createSealedCustody(options: {
           })
         : Effect.tryPromise({
             try: () =>
-              options.vault.withSecret(locator, async (secret) => {
-                const response = await options.send(
-                  authorized(address.credential, secret, request),
+              withSecret(address, locator, async (secret) => {
+                const placedOn = authorized(
+                  address.credential,
+                  secret,
+                  request,
                 );
-                // A static secret is the value a bound host could echo back.
-                return address.credential.kind === "static"
-                  ? await echoChecked(response, secret, observer)
-                  : response;
+                // A Hub that sent pasted keys through Nango refused a 5xx.
+                const response =
+                  address.credential.kind === "static"
+                    ? await sendPastedKey(
+                        options.send,
+                        placedOn,
+                        held !== undefined,
+                      )
+                    : await options.send(placedOn);
+                // A bound host could echo back what was placed on the request.
+                return await echoChecked(
+                  response,
+                  placed(address.credential, secret),
+                  observer,
+                );
               }),
             catch: refusal,
           }),
-    open: (_address, locator) =>
+    open: (address, locator) =>
       Effect.tryPromise({
-        try: () => options.vault.withSecret(locator, (secret) => secret),
+        try: () => withSecret(address, locator, (secret) => secret),
         catch: refusal,
       }),
-    remove: (_address, locator) =>
+    remove: (address, locator) =>
       Effect.tryPromise({
-        try: () => options.vault.remove(locator),
+        try: () =>
+          (heldElsewhere(address, locator) ?? options.vault).remove(locator),
         catch: refusal,
       }),
   };

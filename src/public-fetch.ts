@@ -63,7 +63,9 @@ export type PublicGet = (request: PublicGetRequest) => Promise<Response>;
 export type PublicFetchDoor = Readonly<{ get: PublicGet }>;
 
 /** Where a refusal came from; the message never carries remote bytes. */
-export type PublicFetchStage = "address" | "dns" | "connect" | "response";
+/** From `send` on, the service may have had the request. */
+export type PublicFetchStage =
+  "address" | "dns" | "connect" | "send" | "response";
 
 export class PublicFetchError extends VeilError {
   public constructor(
@@ -343,7 +345,7 @@ async function exchange(
     } catch {
       throw new PublicFetchError(
         signal.aborted ? "cancelled" : "unavailable",
-        "connect",
+        "send",
       );
     }
     while (head === undefined) {

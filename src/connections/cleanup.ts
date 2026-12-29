@@ -11,7 +11,8 @@ import {
   type ConnectionRow,
 } from "./internal.js";
 
-const cleanupLimit = 5;
+const retryBaseMs = 60_000;
+const retryMaxMs = 6 * 60 * 60 * 1000;
 
 /** The cleanup outbox, attempt retirement and reconnect marking over the owner's SQLite. */
 export function createCleanup(deps: {
@@ -26,29 +27,50 @@ export function createCleanup(deps: {
     ...bindings: (string | number | null)[]
   ) => S["Type"][];
   bump: () => void;
+  failed: ConnectionsOptions["cleanupFailed"];
 }) {
   const { sql, rows, bump, transactionSync } = deps;
-  /** Credentials still waiting to be deleted, including exhausted retries. */
+  /** Credentials still waiting to be deleted. */
   const cleanupPending = () =>
     rows(count, "SELECT COUNT(*) AS n FROM veil_connection_cleanup")[0]?.n ?? 0;
-  /** Cleanup jobs eligible for another deletion attempt; hosts wake only for these. */
-  const cleanupRetryPending = () =>
+  /** When the next deletion is due, or null with none waiting. */
+  const nextCleanupAt = () =>
     rows(
+      cleanupRow,
+      "SELECT * FROM veil_connection_cleanup ORDER BY retryAt LIMIT 1",
+    )[0]?.retryAt ?? null;
+  /**
+   * Whether a live connection still uses this locator. An earlier release's
+   * rotation could queue the deletion of the very key it had just written.
+   */
+  const inUse = (locator: string) =>
+    (rows(
       count,
-      "SELECT COUNT(*) AS n FROM veil_connection_cleanup WHERE attempts < ?",
-      cleanupLimit,
-    )[0]?.n ?? 0;
-  const sweep = () =>
+      "SELECT COUNT(*) AS n FROM veil_connections WHERE locator = ? AND state != 'revoked'",
+      locator,
+    )[0]?.n ?? 0) > 0;
+  const retire = (id: number) => {
+    sql.exec("DELETE FROM veil_connection_cleanup WHERE id = ?", id);
+  };
+  /** Deletes what is due; `everything` also what is still backing off. */
+  const sweep = ({ everything = false } = {}) =>
     Effect.gen(function* () {
       yield* sync(expireAttempts);
       const due = yield* sync(() =>
         rows(
           cleanupRow,
-          "SELECT * FROM veil_connection_cleanup WHERE attempts < ?",
-          cleanupLimit,
+          "SELECT * FROM veil_connection_cleanup WHERE retryAt <= ?",
+          everything ? Number.MAX_SAFE_INTEGER : deps.clock(),
         ),
       );
       for (const job of due) {
+        // Retired unsent: deleting it would break that connection.
+        if (yield* sync(() => inUse(job.locator))) {
+          yield* sync(() => {
+            retire(job.id);
+          });
+          continue;
+        }
         const outcome = yield* deps.custody
           .remove(
             {
@@ -60,16 +82,19 @@ export function createCleanup(deps: {
           )
           .pipe(Effect.result);
         yield* sync(() => {
-          if (outcome._tag === "Success")
+          if (outcome._tag === "Success") retire(job.id);
+          else {
+            // Never given up: a secret somebody removed has to go.
+            const attempts = job.attempts + 1;
             sql.exec(
-              "DELETE FROM veil_connection_cleanup WHERE id = ?",
+              "UPDATE veil_connection_cleanup SET attempts = ?, retryAt = ? WHERE id = ?",
+              attempts,
+              deps.clock() +
+                Math.min(retryMaxMs, retryBaseMs * 2 ** job.attempts),
               job.id,
             );
-          else
-            sql.exec(
-              "UPDATE veil_connection_cleanup SET attempts = attempts + 1 WHERE id = ?",
-              job.id,
-            );
+            deps.failed?.({ connectionId: job.connectionId, attempts });
+          }
         });
       }
     });
@@ -140,7 +165,7 @@ export function createCleanup(deps: {
 
   return {
     cleanupPending,
-    cleanupRetryPending,
+    nextCleanupAt,
     sweep,
     enqueueLocator,
     enqueueCleanup,

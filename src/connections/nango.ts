@@ -1,7 +1,12 @@
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import { createNangoCustodyHttp } from "../nango-custody-http.js";
 import { VeilError } from "../index.js";
-import { ConnectionsError, type CustodyAdapter } from "./contract.js";
+import {
+  ConnectionsError,
+  type CustodyAdapter,
+  type HeldKeys,
+} from "./contract.js";
 
 /**
  * Trusted host configuration. `staticIntegrationId` is an API-key integration
@@ -136,5 +141,46 @@ export function createNangoCustody(
       attempt(() =>
         http.removeConnection(locator, options.staticIntegrationId, signal()),
       ),
+  };
+}
+
+const heldKey = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      credentials: Schema.Struct({ apiKey: Schema.NonEmptyString }),
+    }),
+  ),
+);
+
+/**
+ * The pasted keys Nango already holds. The key is fetched here so that the
+ * host sends it itself: Nango's proxy pins no address and follows redirects.
+ */
+export function createNangoHeldKeys(options: NangoCustodyOptions): HeldKeys {
+  const http = createNangoCustodyHttp(options);
+  const timeoutMs = options.requestTimeoutMs ?? defaultTimeoutMs;
+  const signal = () => AbortSignal.timeout(timeoutMs);
+  return {
+    read: async (locator) => {
+      try {
+        const answer = await http.read(
+          locator,
+          options.staticIntegrationId,
+          false,
+          signal(),
+        );
+        if (answer.status === 404 && (await http.lost(answer)))
+          throw new ConnectionsError("reconnect_required");
+        if (!answer.ok) throw new ConnectionsError("unavailable");
+        return heldKey(await answer.text()).credentials.apiKey;
+      } catch (cause) {
+        // A parse failure carries the answer it could not read.
+        throw cause instanceof ConnectionsError
+          ? cause
+          : new ConnectionsError("unavailable");
+      }
+    },
+    remove: (locator) =>
+      http.removeConnection(locator, options.staticIntegrationId, signal()),
   };
 }

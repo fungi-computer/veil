@@ -8,6 +8,15 @@ const absentSchema = Schema.Struct({
   error: Schema.Struct({ code: Schema.Literal("unknown_connection") }),
 });
 
+/** Nango's own 404 for a connection it does not hold. */
+const goneSchema = Schema.fromJsonString(
+  Schema.Struct({
+    error: Schema.Struct({
+      code: Schema.Literals(["not_found", "unknown_connection"]),
+    }),
+  }),
+);
+
 const refusalSchema = Schema.Struct({
   error: Schema.Struct({ code: Schema.String }),
 });
@@ -186,6 +195,12 @@ export function createNangoCustodyHttp(
         decode(absentSchema, raw);
         return "absent";
       }
+      // A 404 in anyone else's words (a wrong address) settles nothing.
+      if (
+        response.status === 404 &&
+        Schema.decodeUnknownOption(goneSchema)(raw)._tag === "Some"
+      )
+        return "absent";
       if (!response.ok) throw new VeilError("unavailable");
       decode(deletedSchema, raw);
       return "deleted";

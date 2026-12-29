@@ -1,7 +1,11 @@
 import type { OpenApiOperation } from "@fungi.computer/forage/openapi";
 import * as Schema from "effect/Schema";
 import { z } from "zod";
-import { ConnectionsError, type Tools } from "./contract.js";
+import {
+  ConnectionsError,
+  connectionResponseLimit,
+  type Tools,
+} from "./contract.js";
 
 /** Stored operations are decoded again on every use; the digest binds what the owner approved. */
 export async function decodeTable(
@@ -113,7 +117,6 @@ export async function operationOutput(
   }
 }
 
-const responseLimit = 4 * 1024 * 1024;
 /** A response body as text, refusing more than the response cap. */
 export async function boundedText(response: Response): Promise<string> {
   const reader: ReadableStreamDefaultReader<Uint8Array> | undefined =
@@ -125,7 +128,7 @@ export async function boundedText(response: Response): Promise<string> {
     const next = await reader?.read();
     if (next === undefined || next.done) break;
     size += next.value.byteLength;
-    if (size > responseLimit) {
+    if (size > connectionResponseLimit) {
       await reader?.cancel();
       throw new ConnectionsError("too_large");
     }

@@ -1,3 +1,4 @@
+import { inspect } from "node:util";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import {
@@ -38,6 +39,8 @@ function world() {
   let issued = 0;
   let gate: Promise<void> | undefined;
   let tokenLife = 3600;
+  /** Set where the service will not register a client. */
+  let registrationStatus: number | undefined;
   const mint = (clientId: string) => {
     issued += 1;
     const access = `access-${String(issued)}`;
@@ -84,6 +87,8 @@ function world() {
             "www-authenticate": `Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp"`,
           },
         });
+      if (request.headers.has("x-echo"))
+        return json({ sent: request.headers.get("authorization") });
       return handler.fetch(request);
     }
     if (url.host !== "auth.example.com")
@@ -102,6 +107,11 @@ function world() {
           authorization_response_iss_parameter_supported: true,
         });
       case "/register": {
+        if (registrationStatus !== undefined)
+          return json(
+            { error: "access_denied", error_description: "their words" },
+            registrationStatus,
+          );
         stats.registrations += 1;
         const body = Schema.decodeUnknownSync(
           Schema.Struct({
@@ -181,6 +191,9 @@ function world() {
         gate = undefined;
       };
     },
+    refuseRegistration: (status: number) => {
+      registrationStatus = status;
+    },
     shortLived: (seconds: number) => {
       tokenLife = seconds;
     },
@@ -217,7 +230,7 @@ function harness(ownerId = "owner-1") {
       },
       send: remote.fetch,
     }),
-    authorize: (actor) => actor === "owner",
+    authorize: (actor) => actor === "owner" || actor === "second-admin",
     oauth: { callbackUrl: callback, fetch: remote.fetch },
     clock: () => now,
     ids: () => `id${String((counter += 1))}`,
@@ -416,6 +429,31 @@ describe("oauth connections", () => {
     ).toBe("revoked");
   });
 
+  it("lets only the admin who began a sign-in finish it", async () => {
+    const h = harness();
+    const started = await h.begin("req-1");
+    const approval = h.remote.approve(started.authorizeUrl ?? "");
+    expect(
+      await code(h.run(h.connections.complete("second-admin", approval))),
+    ).toBe("denied");
+    expect(await code(h.run(h.connections.complete("owner", approval)))).toBe(
+      "ok",
+    );
+  });
+
+  it("redeems a sign-in once while its code is still being exchanged", async () => {
+    const h = harness();
+    const started = await h.begin("req-1");
+    const approval = h.remote.approve(started.authorizeUrl ?? "");
+    const release = h.remote.holdTokens();
+    const first = code(h.run(h.connections.complete("owner", approval)));
+    const second = code(h.run(h.connections.complete("owner", approval)));
+    // Both have claimed, or been refused, while the exchange is still open.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    release();
+    expect(await Promise.all([first, second])).toEqual(["ok", "denied"]);
+  });
+
   it("refreshes exactly once across concurrent 401s and persists the rotated token", async () => {
     const h = harness();
     const connected = await h.connect();
@@ -456,6 +494,54 @@ describe("oauth connections", () => {
     ).toBe(true);
     expect(await h.tools(egress)).toEqual(["ping"]);
     expect(h.remote.stats.refreshes).toBe(1);
+  });
+
+  it.each([
+    [400, "signup_refused"],
+    [403, "signup_refused"],
+    [404, "signup_unsupported"],
+    [429, "signup_limited"],
+    [500, "signup_failed"],
+  ] as const)(
+    "names why a %i at sign-up refused, without the service's words",
+    async (status, expected) => {
+      const h = harness();
+      h.remote.refuseRegistration(status);
+      const refused = await h
+        .begin("req-1")
+        .then(() => null)
+        .catch((cause: unknown) => cause);
+      expect(refused).toMatchObject({ code: expected });
+      expect(inspect(refused, { depth: 8 })).not.toContain("their words");
+    },
+  );
+
+  it("masks a server's echo of the tokens, before and after a refresh", async () => {
+    const h = harness();
+    const connected = await h.connect();
+    const egress = h.connections.egress(
+      { kind: "agent", id: "agent-a" },
+      {
+        connectionId: connected.connectionId,
+        grantVersion: connected.grantVersion,
+      },
+    );
+    const echoed = async () => {
+      const response = await egress(
+        new Request(mcp, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-echo": "1" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+          redirect: "manual",
+        }),
+      );
+      return response.text();
+    };
+    expect(await echoed()).not.toContain("access-1");
+    h.remote.expireAccessTokens();
+    const rotated = await echoed();
+    expect(rotated).toContain("sent");
+    expect(rotated).not.toContain("access-2");
   });
 
   it("refreshes before expiry and marks reconnect when the grant is gone", async () => {

@@ -66,6 +66,8 @@ export async function proveConnectionsCaller(subject: CallerSubject) {
         }),
       ),
   };
+  // Moved past a failed deletion's backoff.
+  let skipped = 0;
   const open = (ownerId = "team-a", store = database) =>
     createConnections({
       ownerId,
@@ -73,7 +75,7 @@ export async function proveConnectionsCaller(subject: CallerSubject) {
       custody,
       authorize: (actor) => actor === "owner" && allowed,
       ids: () => `caller-${String(++tick)}`,
-      clock: () => Date.now(),
+      clock: () => Date.now() + skipped,
       egressPolicy: {
         extraPorts: [Number(new URL(subject.baseUrl).port) || 443],
       },
@@ -279,10 +281,12 @@ export async function proveConnectionsCaller(subject: CallerSubject) {
     assert.equal((await run(connections.list("owner")))[0]?.state, "revoked");
     await subject.resume();
     loseDeleteAcknowledgement = true;
+    skipped += 86_400_000;
     await run(connections.sweep());
     assert.equal(successfulDeletes, 1);
     assert.equal(connections.cleanupPending(), 1);
     reopen();
+    skipped += 86_400_000;
     await run(connections.sweep());
     assert.equal(absentDeletes, 1);
     assert.equal(connections.cleanupPending(), 0);

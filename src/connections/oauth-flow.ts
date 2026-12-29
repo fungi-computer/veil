@@ -8,6 +8,7 @@ import {
   type CompleteInput,
   type ConnectionDraft,
   type ConnectionsOptions,
+  type CustodyObserver,
   type CustodyAddress,
 } from "./contract.js";
 import {
@@ -229,6 +230,7 @@ export function createOAuthFlow(deps: {
       );
       const stored: ConnectionRow = {
         toolEffects: {},
+        confirmedReads: [],
         id: connectionId,
         name: draft.name,
         credential,
@@ -388,7 +390,11 @@ export function createOAuthFlow(deps: {
       await response.body?.cancel();
     });
   /** Send with the live token: refresh early when it is about to expire, and once on a 401. */
-  const send = (row: ConnectionRow, request: Request) =>
+  const send = (
+    row: ConnectionRow,
+    request: Request,
+    observer?: CustodyObserver,
+  ) =>
     Effect.gen(function* () {
       let locator = row.locator;
       if (locator === null)
@@ -402,6 +408,7 @@ export function createOAuthFlow(deps: {
         address(row),
         locator,
         request.clone(),
+        observer,
       );
       if (first.status !== 401) return first;
       yield* unauthorized(first);
@@ -411,6 +418,7 @@ export function createOAuthFlow(deps: {
         address(row),
         fresh,
         request.clone(),
+        observer,
       );
       if (second.status !== 401) return second;
       yield* unauthorized(second);

@@ -34,9 +34,12 @@ export const connectionRow = Schema.Struct({
   ]),
   authorityVersion: Schema.Number,
   version: Schema.Number,
+  /** What the server last said of each tool: a suggestion, never authority. */
   toolEffects: json(
     Schema.Record(Schema.String, Schema.Literals(["read", "write"])),
   ),
+  /** The tools an admin confirmed as reading. */
+  confirmedReads: json(Schema.Array(Schema.String)),
 });
 export type ConnectionRow = typeof connectionRow.Type;
 export const attemptRow = Schema.Struct({
@@ -84,5 +87,6 @@ export const cleanupRow = Schema.Struct({
   locator: Schema.String,
   credential: json(credentialSchema),
   attempts: Schema.Number,
+  retryAt: Schema.Number,
 });
 export const count = Schema.Struct({ n: Schema.Number });

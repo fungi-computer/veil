@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   configuredConnectionsCustody,
   configuredComputerGitHub,
@@ -12,6 +12,46 @@ const bindings = {
 } as const;
 
 describe("optional Nango custody for connections", () => {
+  it("reads a held key from Nango and never sends through its proxy", async () => {
+    const asked: string[] = [];
+    const http = vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      asked.push(new Request(input).url);
+      return Promise.resolve(
+        Response.json({ credentials: { type: "API_KEY", apiKey: "held-key" } }),
+      );
+    });
+    try {
+      const held = configuredConnectionsCustody(bindings);
+      await expect(held?.read("connection-1")).resolves.toBe("held-key");
+      expect(asked).toEqual([
+        "https://nango.example/connection/connection-1?provider_config_key=api-key",
+      ]);
+    } finally {
+      http.mockRestore();
+    }
+  });
+
+  it.each([
+    [404, { error: { code: "not_found" } }, "reconnect_required"],
+    [503, { error: { code: "server_error" } }, "unavailable"],
+    [200, { credentials: { type: "BASIC" } }, "unavailable"],
+  ])(
+    "answers a %s from Nango with a closed refusal",
+    async (status, body, code) => {
+      const http = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValue(Response.json(body, { status }));
+      try {
+        const held = configuredConnectionsCustody(bindings);
+        await expect(held?.read("connection-1")).rejects.toMatchObject({
+          code,
+        });
+      } finally {
+        http.mockRestore();
+      }
+    },
+  );
+
   it("is absent without its bindings, and a Hub then keeps sealed custody", () => {
     expect(configuredConnectionsCustody({})).toBeUndefined();
     expect(

@@ -1,5 +1,25 @@
 # @fungi.computer/veil
 
+## 0.18.0
+
+### Minor Changes
+
+- Changes since 0.17.5:
+
+  - fix(veil): never delete a key a live connection still uses
+  - fix(connections): keep saved tokens in while off, and close three gaps
+  - fix(connections): keep the uncertain-write warning and finish deleting
+    secrets
+  - fix(connections): seal pasted keys again, and alert when a secret will not
+    delete
+  - fix(connections): close the security review's gaps before Agents use them
+  - feat(hub): let agents only read through a team's connections
+
+### Patch Changes
+
+- @fungi.computer/forage@0.10.7
+  - @fungi.computer/mycelium@0.6.47
+
 ## 0.17.5
 
 ### Patch Changes

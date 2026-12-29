@@ -9,7 +9,7 @@ import { createOpenApiEffects, type OpenApiEffects } from "./openapi-effect.js";
 import { createDnsOverHttpsResolver } from "./model-key-network.js";
 import type { PublicConnect } from "./public-fetch.js";
 import {
-  type CustodyAdapter,
+  type HeldKeys,
   type StaticOAuthProvider,
 } from "./connections/contract.js";
 import { createGitHubAppCustody, type GitHubAppCustody } from "./github-app.js";
@@ -18,7 +18,7 @@ import {
   githubSignInProvider,
   type GitHubRights,
 } from "./github-rights.js";
-import { createNangoCustody } from "./connections/nango.js";
+import { createNangoHeldKeys } from "./connections/nango.js";
 import { createWebhookTriggerSecrets } from "./webhook-trigger-secrets.js";
 import { createNangoModelKeyCustodian } from "./nango-model-keys.js";
 import { createNangoWorldSeatCustodian } from "./nango-world-seat.js";
@@ -95,12 +95,12 @@ export type VeilBindings = ProviderKeyBindings &
   }>;
 
 /**
- * Optional Nango custody for Team connections. A Hub with none of the Nango
- * bindings keeps sealed custody and still connects OAuth MCP and OpenAPI.
+ * The pasted keys Nango holds for Team connections, from a release that stored
+ * them there. New ones are sealed in the Team.
  */
 export function configuredConnectionsCustody(
   env: VeilBindings,
-): CustodyAdapter | undefined {
+): HeldKeys | undefined {
   if (
     !env.NANGO_SERVER_URL ||
     !env.NANGO_API_KEY ||
@@ -108,7 +108,7 @@ export function configuredConnectionsCustody(
   )
     return undefined;
   try {
-    return createNangoCustody({
+    return createNangoHeldKeys({
       serverUrl: env.NANGO_SERVER_URL,
       apiKey: env.NANGO_API_KEY,
       staticIntegrationId: env.NANGO_CONNECTIONS_INTEGRATION_ID,
