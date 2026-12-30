@@ -763,6 +763,118 @@ describe("connection records", () => {
       "denied",
     );
   });
+  it("folds duplicate MCP hints write-wins across pages without preserving stale confirmations", async () => {
+    const h = harness();
+    let conflicting = false;
+    let unavailable = false;
+    let empty = false;
+    const page = (firstRead: boolean, secondRead: boolean) =>
+      (
+        [
+          ["read_then_write", firstRead],
+          ["write_then_read", secondRead],
+          ["read_only", true],
+        ] as const
+      ).map(([name, readOnlyHint]) => ({
+        name,
+        inputSchema: { type: "object" as const },
+        annotations: { readOnlyHint },
+      }));
+    const handler = createMcpHandler(() => {
+      const server = new McpServer({ name: "duplicates", version: "1" });
+      server.registerTool("read_only", { inputSchema: z.object({}) }, () => ({
+        content: [],
+      }));
+      server.server.setRequestHandler("tools/list", (request) => {
+        if (empty) return { tools: [] };
+        if (request.params?.cursor === "second") {
+          if (unavailable) throw new Error("provider unavailable");
+          return { tools: page(!conflicting, true) };
+        }
+        return { tools: page(true, !conflicting), nextCursor: "second" };
+      });
+      return server;
+    });
+    h.reply((request) => handler.fetch(request));
+    try {
+      const { connectionId } = await h.run(
+        h.connections.begin("owner", {
+          requestId: "duplicates",
+          name: "duplicates",
+          surface: { kind: "mcp", url: "https://mcp.example.com/mcp" },
+          credential: { kind: "none" },
+        }),
+      );
+      const subject = { kind: "agent", id: "agent-a" } as const;
+      await h.run(
+        h.connections.grant("owner", {
+          target: { kind: "connection", id: connectionId },
+          subject,
+          capability: "connector.call",
+          tools: "all",
+        }),
+      );
+      await h.run(
+        h.connections.confirmReads("owner", connectionId, [
+          "read_then_write",
+          "write_then_read",
+          "read_only",
+        ]),
+      );
+      expect(
+        await h.run(h.connections.effectOf(connectionId, "write_then_read")),
+      ).toBe("read");
+      conflicting = true;
+      for (let refresh = 0; refresh < 2; refresh++) {
+        expect(
+          await h.run(h.connections.toolReview("owner", connectionId)),
+        ).toEqual([
+          { name: "read_then_write", suggested: "write", confirmed: false },
+          { name: "write_then_read", suggested: "write", confirmed: false },
+          { name: "read_only", suggested: "read", confirmed: true },
+        ]);
+        for (const name of ["read_then_write", "write_then_read"])
+          expect(
+            await h.run(h.connections.effectOf(connectionId, name)),
+            name,
+          ).toBe("write");
+        expect(
+          await code(
+            h.connections.confirmReads("owner", connectionId, [
+              "write_then_read",
+            ]),
+          ),
+        ).toBe("invalid_input");
+        expect(
+          (await h.run(h.connections.projection(subject))).connections[0]
+            ?.readTools,
+        ).toEqual(["read_only"]);
+      }
+      unavailable = true;
+      const cause: unknown = expect.any(Error);
+      await expect(
+        h.run(h.connections.tools("owner", connectionId)),
+      ).rejects.toMatchObject({ code: "unavailable", cause });
+      expect(
+        (await h.run(h.connections.projection(subject))).connections[0]
+          ?.readTools,
+      ).toEqual(["read_only"]);
+      unavailable = false;
+      empty = true;
+      expect(await h.run(h.connections.tools("owner", connectionId))).toEqual(
+        [],
+      );
+      expect(
+        await h.run(h.connections.effectOf(connectionId, "read_only")),
+      ).toBe("write");
+      expect(
+        (await h.run(h.connections.projection(subject))).connections[0]
+          ?.readTools,
+      ).toEqual([]);
+    } finally {
+      h.database.close();
+    }
+  });
   it("keeps owner-listed MCP effects without widening grants or trusting later advertisements", async () => {
     const h = harness();
     let t3Read = false;
