@@ -1,5 +1,11 @@
 # @fungi.computer/veil
 
+## 0.18.1
+
+### Patch Changes
+
+- @fungi.computer/mycelium@0.6.48
+
 ## 0.18.0
 
 ### Minor Changes
