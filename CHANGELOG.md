@@ -1,5 +1,12 @@
 # @fungi.computer/veil
 
+## 0.18.5
+
+### Patch Changes
+
+- Updated dependencies
+  - @fungi.computer/mycelium@0.6.52
+
 ## 0.18.4
 
 ### Patch Changes
