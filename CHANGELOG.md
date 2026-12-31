@@ -1,5 +1,13 @@
 # @fungi.computer/veil
 
+## 0.18.7
+
+### Patch Changes
+
+- Changes since 0.18.6:
+
+  - fix(veil): preserve cancellation after outgoing Request collection
+
 ## 0.18.6
 
 ### Patch Changes

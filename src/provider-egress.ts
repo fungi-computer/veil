@@ -378,7 +378,9 @@ async function fetchFixed(
       redirect: "manual",
     };
     if (body !== undefined) init.body = body;
-    let response = await transport(new Request(destination, init));
+    let response = await transport(new Request(destination, init), {
+      signal: request.signal,
+    });
     // OFAC publishes a signed S3 download URL. Only this anonymous GET door
     // may follow that one observed 302; the next response must succeed.
     if (screening && response.status === 302) {
@@ -408,6 +410,7 @@ async function fetchFixed(
           signal: request.signal,
           redirect: "manual",
         }),
+        { signal: request.signal },
       );
     }
     if (!response.ok) {
@@ -545,6 +548,7 @@ export function createProviderEgress<const K extends string = never>(
       try {
         return await transport(
           new Request(request, { headers, redirect: "manual" }),
+          { signal: request.signal },
         );
       } catch (error) {
         // A cancelled call keeps its own reason; anything else is sanitized so
