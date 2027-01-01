@@ -1,5 +1,12 @@
 # @fungi.computer/veil
 
+## 0.18.8
+
+### Patch Changes
+
+- @fungi.computer/mycelium@0.6.54
+  - @fungi.computer/forage@0.10.11
+
 ## 0.18.7
 
 ### Patch Changes
