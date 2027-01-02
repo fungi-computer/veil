@@ -1,5 +1,14 @@
 # @fungi.computer/veil
 
+## 0.18.12
+
+### Patch Changes
+
+- Updated dependencies
+  - @fungi.computer/cairn@0.1.4
+  - @fungi.computer/mycelium@0.6.58
+  - @fungi.computer/forage@0.10.14
+
 ## 0.18.11
 
 ### Patch Changes
